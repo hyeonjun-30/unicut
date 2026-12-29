@@ -45,6 +45,9 @@ class Profile:
     whisper_device: str = "cpu"
     whisper_model: str = "base"
     whisper_compute: str = "int8"
+    ai_tier: int = 0
+    ai_tier_label: str = "Tier 0 · 최소 (CPU 경량)"
+    ai_features: list = field(default_factory=list)
     notes: list = field(default_factory=list)
 
     def to_dict(self):
@@ -188,13 +191,75 @@ def choose_whisper(p: Profile) -> None:
         p.notes.append("NVIDIA 그래픽카드가 있지만 음성 인식에는 못 쓰고 CPU 로 돌립니다 — " + why)
     p.whisper_device = "cpu"
     p.whisper_compute = "int8"
-    if p.ram_gb >= 16 and p.cores >= 8:
+    # 최악 환경에서도 품질을 최대한 뽑기 위해 RAM 12GB+ 는 small, 8GB 는 base 를 기본 선택
+    if p.ram_gb >= 12 and p.cores >= 6:
         p.whisper_model = "small"
-    elif p.ram_gb >= 8:
+    elif p.ram_gb >= 7:
         p.whisper_model = "base"
     else:
         p.whisper_model = "tiny"
-    p.notes.append(f"음성 인식: CPU {p.cores}코어 · RAM {p.ram_gb:.0f}GB 로 {p.whisper_model} 모델 (느릴 수 있습니다)")
+    p.notes.append(f"음성 인식: CPU {p.cores}코어 · RAM {p.ram_gb:.0f}GB 로 {p.whisper_model} 모델 (최대 품질 모드)")
+
+
+def _gpu_vram_cc(gpus: list) -> tuple[int, float]:
+    best_vram, best_cc = 0, 0.0
+    for g in gpus or []:
+        v = int(g.get("vram_mb", 0) if isinstance(g, dict) else getattr(g, "vram_mb", 0))
+        cc = float(g.get("compute_cap", 0.0) if isinstance(g, dict) else getattr(g, "compute_cap", 0.0))
+        if v > best_vram:
+            best_vram, best_cc = v, cc
+    return best_vram, best_cc
+
+
+def assign_ai_tier(p: Profile) -> None:
+    """PC 사양에 맞춰 최악(Tier 0)부터 최적(Tier 3)까지 AI 기능 계단을 자동으로 정합니다."""
+    vram, cc = _gpu_vram_cc(p.gpus)
+    has_cuda = p.whisper_device == "cuda" and vram > 0
+
+    if has_cuda and vram >= 10000 and cc >= 7.0:
+        p.ai_tier = 3
+        p.ai_tier_label = "Tier 3 · 최적 (하이엔드 GPU)"
+        p.ai_features = [
+            "음향 3종(RMS·Flux·Pitch) + Silero VAD",
+            "채팅 지연 자동 보정 + MMR 다양성 선택",
+            "개인화 가중치·컷 호흡·임베딩 취향 학습",
+            "YAMNet 오디오 이벤트 AI (웃음·환호·BGM 경고)",
+            "YuNet 얼굴 자동 추적(9:16 크롭) + 화면 움직임 AI",
+            "방송 전체 고정밀 음성 인식 (large-v3)",
+        ]
+    elif has_cuda and vram >= 5000 and cc >= 7.0:
+        p.ai_tier = 2
+        p.ai_tier_label = "Tier 2 · 고급 (중급 GPU)"
+        p.ai_features = [
+            "음향 3종(RMS·Flux·Pitch) + Silero VAD",
+            "채팅 지연 자동 보정 + MMR 다양성 선택",
+            "개인화 가중치·컷 호흡·임베딩 취향 학습",
+            "YAMNet 오디오 이벤트 AI (웃음·환호·BGM 경고)",
+            "YuNet 얼굴 자동 추적(9:16 크롭) + 화면 움직임 AI",
+            "방송 전체 음성 인식 (medium)",
+        ]
+    elif (has_cuda and vram >= 2500) or (p.ram_gb >= 16 and p.cores >= 8):
+        p.ai_tier = 1
+        p.ai_tier_label = "Tier 1 · 표준 (저사양 GPU · 고성능 CPU)"
+        p.ai_features = [
+            "음향 3종(RMS·Flux·Pitch) + Silero VAD",
+            "채팅 지연 자동 보정 + MMR 다양성 선택",
+            "개인화 가중치·컷 호흡·임베딩 취향 학습",
+            "YAMNet 오디오 이벤트 AI (후보 풀 웃음·환호·BGM 경고)",
+            "YuNet 얼굴 자동 추적(9:16 크롭) + 화면 움직임 AI",
+            "후보 풀(2배) 정밀 음성 인식",
+        ]
+    else:
+        p.ai_tier = 0
+        p.ai_tier_label = "Tier 0 · 최대 성능 CPU 모드"
+        p.ai_features = [
+            "음향 3종(RMS·Flux·Pitch) + Silero VAD",
+            "채팅 지연 자동 보정 + MMR 다양성 선택",
+            "개인화 가중치·컷 호흡·임베딩 취향 학습",
+            "YAMNet 오디오 이벤트 AI (웃음·환호·BGM 경고, CPU)",
+            "YuNet 얼굴 자동 추적(9:16 크롭) + 화면 움직임 AI (CPU)",
+            "후보 풀(2배) 정밀 음성 인식 (CPU beam=3)",
+        ]
 
 
 def detect() -> Profile:
@@ -216,6 +281,8 @@ def detect() -> Profile:
 
     choose_whisper(p)
     p.gpus = [asdict(g) for g in p.gpus]
+    assign_ai_tier(p)
+    p.notes.append(f"AI 등급: {p.ai_tier_label}")
     save(p)
     log.info("사양 확인: %s", json.dumps(p.to_dict(), ensure_ascii=False))
     return p
@@ -228,7 +295,12 @@ def save(p: Profile) -> None:
 def load() -> Profile:
     if PROFILE_PATH.exists():
         d = json.loads(PROFILE_PATH.read_text(encoding="utf-8"))
-        return Profile(**d)
+        # 예전 버전의 hardware.json 도 안전하게 읽어 AI 등급을 보완합니다
+        valid = {k: v for k, v in d.items() if k in Profile.__dataclass_fields__}
+        p = Profile(**valid)
+        if not p.ai_features:
+            assign_ai_tier(p)
+        return p
     return detect()
 
 
@@ -240,5 +312,6 @@ def override(changes: dict) -> Profile:
         if k in allowed and v:
             setattr(p, k, v)
     p.encoder_label = dict(ENCODERS).get(p.encoder, p.encoder)
+    assign_ai_tier(p)
     save(p)
     return p

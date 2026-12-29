@@ -20,6 +20,7 @@ TMP = HERE / "_tmp"
 shutil.rmtree(TMP, ignore_errors=True)
 TMP.mkdir()
 os.environ["UNICUT_HOME"] = str(TMP)
+os.environ["UNICUT_OFFLINE"] = "1"  # 단위 시험은 외부 모델 다운로드 없이 오프라인에서도 항상 돌게
 sys.path.insert(0, str(HERE.parent))
 
 from types import SimpleNamespace as N  # noqa: E402
@@ -243,6 +244,132 @@ pid3 = db.create_project(name="멈춤 시험", video_path=str(video))
 jid = db.enqueue(pid3, "analyze", {"speech_mode": "off"})
 db.request_cancel(jid)
 check("대기 중에 멈추면 바로 취소", db.get_job(jid)["status"] == "cancelled")
+
+# ---------- 1단계: 오디오 다차원 흥분 특징 · 채팅 지연 자동 추정 · 개인화 학습기 ----------
+import numpy as np  # noqa: E402
+from unicut import analyze, learner  # noqa: E402
+
+feats = analyze.audio_features_per_second(str(WORK_DIR / f"p{pid}" / "audio.wav"))
+check("오디오 특징 3종(loud/flux/pitch) 추출", all(k in feats and len(feats[k]) >= 239 for k in ("loud", "flux", "pitch")),
+      {k: len(v) for k, v in feats.items()})
+check("급변 구간(60~64초)의 flux 가 평상시(20~40초)보다 확연히 큼",
+      float(feats["flux"][60:64].max()) > float(feats["flux"][20:40].mean()) * 2.0,
+      (float(feats["flux"][60:64].max()), float(feats["flux"][20:40].mean())))
+check("고음 흥분 구간(60~64초)의 pitch 가 평상시(20~40초)보다 확연히 높음",
+      float(feats["pitch"][60:64].max()) > float(feats["pitch"][20:40].mean()) * 1.5,
+      (float(feats["pitch"][60:64].max()), float(feats["pitch"][20:40].mean())))
+
+tl = json.loads((WORK_DIR / f"p{pid}" / "timeline.json").read_text(encoding="utf-8"))
+check("timeline.json 에 weights · chat_lead 기록", "weights" in tl and "chat_lead" in tl, list(tl.keys()))
+
+# 인위적으로 9초 지연된 채팅 신호 자동 추정
+ref = np.zeros(300, dtype=np.float32)
+lag_chat = []
+for peak in (40, 110, 180, 240):
+    ref[peak:peak + 4] = 1.0
+    for d in range(9, 13):
+        for _ in range(6):
+            lag_chat.append((float(peak + d), 0.0))
+est = analyze.estimate_chat_lag(lag_chat, ref)
+check("9초 지연 채팅 자동 추정 (±2초)", est is not None and abs(((est[0] + est[1]) / 2) - 9.0) <= 2.5, est)
+
+# 무관한 균일 채팅은 기본값 폴백(None)
+flat_ref = np.zeros(300, dtype=np.float32)
+flat_chat = [(float(t), 0.0) for t in range(0, 300, 10)]
+check("상관 없는 채팅은 None (기본값 폴백)", analyze.estimate_chat_lag(flat_chat, flat_ref) is None)
+
+# Pairwise LTR 가중치 학습기: chat 높은 후보만 넣고, audio 높은 후보만 뺀 쌍
+pairs = [({"audio": 0.2, "chat": 0.9, "speech": 0.4}, {"audio": 0.9, "chat": 0.1, "speech": 0.4}) for _ in range(12)]
+w1, m1 = learner.fit_pairs(pairs, analyze.WEIGHTS)
+w2, m2 = learner.fit_pairs(pairs, analyze.WEIGHTS)
+check("개인화 학습: chat 가중치↑ · audio 가중치↓", w1["chat"] > analyze.WEIGHTS["chat"] and w1["audio"] < analyze.WEIGHTS["audio"], w1)
+check("개인화 학습: 같은 데이터면 항상 동일(결정론적)", w1 == w2 and m1 == m2, (w1, w2))
+check("개인화 학습: 쌍이 너무 적으면(3개) 기본값 유지", learner.fit_pairs(pairs[:3], analyze.WEIGHTS)[1]["active"] is False)
+check("개인화 학습: DB 초기화(reset) 정상 동작", learner.reset(analyze.WEIGHTS)["active"] is False)
+
+# 교차 신호 시너지: 2개 이상 동시에 터진 구간이 단일 신호만 터진 구간보다 높음
+s_single = {"audio": np.array([0.8] * 10, dtype=np.float32), "chat": np.array([0.0] * 10, dtype=np.float32)}
+s_both = {"audio": np.array([0.4] * 10, dtype=np.float32), "chat": np.array([0.4] * 10, dtype=np.float32)}
+check("교차 신호 시너지: 동시 반응이 더 높은 점수",
+      float(analyze.combine(s_both, {"audio": 1.0, "chat": 1.0})[5]) > float(analyze.combine(s_single, {"audio": 1.0, "chat": 1.0})[5]),
+      (float(analyze.combine(s_both, {"audio": 1.0, "chat": 1.0})[5]), float(analyze.combine(s_single, {"audio": 1.0, "chat": 1.0})[5])))
+
+# ---------- 2단계: 사양 계단식 Tier 0~3 · Silero VAD · MMR 다양성 · 컷 호흡 · 요구 문장 · YAMNet 파이프라인 ----------
+from unicut import audio_ai  # noqa: E402
+
+def _tier_of(ram, cores, dev, gpus):
+    pr = hardware.Profile(os="Win", cpu="x", cores=cores, ram_gb=ram, gpus=gpus, whisper_device=dev)
+    hardware.assign_ai_tier(pr)
+    return pr.ai_tier
+
+check("사양 계단 Tier 0 (최악 CPU 8GB)", _tier_of(8, 4, "cpu", []) == 0)
+check("사양 계단 Tier 1 (GTX 1060 3GB)", _tier_of(16, 6, "cuda", [{"name": "GTX 1060", "vram_mb": 3072, "compute_cap": 6.1}]) == 1)
+check("사양 계단 Tier 2 (RTX 3060 8GB)", _tier_of(16, 8, "cuda", [{"name": "RTX 3060", "vram_mb": 8192, "compute_cap": 8.6}]) == 2)
+check("사양 계단 Tier 3 (RTX 4090 24GB)", _tier_of(32, 16, "cuda", [{"name": "RTX 4090", "vram_mb": 24576, "compute_cap": 8.9}]) == 3)
+
+vad_arr, vad_spans = analyze.speech_activity_per_second(str(WORK_DIR / f"p{pid}" / "audio.wav"))
+check("Silero VAD 스트리밍 실행 성공", len(vad_arr) >= 239 and isinstance(vad_spans, list), len(vad_arr))
+
+# MMR 다양성 선택: 1등(40초, 소리형), 비슷한 2등(120초, 소리형 0.96), 다른 유형 3등(200초, 채팅형 0.90)
+# MMR 이 켜지면 2순위에 채팅형(200초)이 소리형 중복(120초)보다 먼저 뽑혀야 함
+mmr_sc = np.full(300, 0.05, dtype=np.float32)
+mmr_a = np.zeros(300, dtype=np.float32)
+mmr_c = np.zeros(300, dtype=np.float32)
+mmr_sc[40], mmr_a[32:44], mmr_c[32:44] = 1.00, 1.0, 0.0
+mmr_sc[120], mmr_a[112:124], mmr_c[112:124] = 0.95, 1.0, 0.0
+mmr_sc[200], mmr_a[192:204], mmr_c[192:204] = 0.90, 0.0, 1.0
+mmr_picks = analyze.pick_candidates(mmr_sc, {"audio": mmr_a, "chat": mmr_c}, 300.0, [], "short", diversity=True)
+check("MMR 다양성: 1등 유지 & 2등에 다른 유형(채팅형 200초) 우선 선택",
+      len(mmr_picks) >= 3 and int(mmr_picks[0]["peak"]) == 40 and int(mmr_picks[1]["peak"]) == 200,
+      [int(x["peak"]) for x in mmr_picks[:3]])
+
+# 컷 호흡 학습
+b_learned = learner.fit_boundaries({"short": [(10.0, 8.0)] * 15, "highlight": []})
+check("컷 호흡 학습: 사용자가 짧게 자른 평균(앞10/뒤8)에 수렴",
+      b_learned.get("short", {}).get("before") == 10.0 and b_learned.get("short", {}).get("after") == 8.0, b_learned)
+
+# 요구 문장 파싱 및 저장
+prefs, applied = learner.set_prefs({"note": "30초 이하로 짧게, 웃음 위주, BGM 빼줘"})
+check("요구 문장 파싱: 30초 이하 · BGM 감점 · 웃음 가점 자동 반영",
+      prefs["max_short_sec"] == 30 and prefs["bgm_penalty"] is True and prefs["laugh_boost"] is True, (prefs, applied))
+check("요구 설정이 active_shapes 쇼츠 최대 길이에 반영", learner.active_shapes(prefs)["short"]["max"] == 30)
+
+# YAMNet ONNX 점수 계산 로직 (가짜 세션으로 웃음·BGM·1024차원 임베딩 검증)
+class FakeYamnetSession:
+    def get_inputs(self):
+        return [N(name="waveform")]
+    def run(self, _out, _feed):
+        sc = np.zeros((10, 521), dtype=np.float32)
+        sc[:, 13] = 0.85   # Laughter
+        sc[:, 132] = 0.70  # Music
+        emb = np.ones((10, 1024), dtype=np.float32)
+        return [sc, emb]
+
+ys = audio_ai.score_waveform(np.zeros(32000, dtype=np.float32), session=FakeYamnetSession())
+check("YAMNet 점수 파싱: 웃음·BGM 경고·1024차원 정규화 임베딩",
+      ys is not None and ys["laugh"] >= 0.8 and ys["bgm_warn"] is True and ys["embedding"].shape == (1024,)
+      and abs(float(np.linalg.norm(ys["embedding"])) - 1.0) < 1e-4, ys and {k: v for k, v in ys.items() if k != "embedding"})
+
+# ---------- 3단계: 비주얼 AI (화면 움직임 · 얼굴 crop_x 수학) · Premiere/DaVinci XML 내보내기 ----------
+import xml.etree.ElementTree as ET  # noqa: E402
+from unicut import export_xml, vision_ai  # noqa: E402
+
+check("얼굴 위치 → 9:16 crop_x 매핑 (중앙=0.5, 좌측끝=0, 우측끝=1)",
+      abs(vision_ai.face_x_to_crop_x(0.5, 1920, 1080) - 0.5) < 0.01
+      and vision_ai.face_x_to_crop_x(0.05, 1920, 1080) == 0.0
+      and vision_ai.face_x_to_crop_x(0.95, 1920, 1080) == 1.0,
+      (vision_ai.face_x_to_crop_x(0.5, 1920, 1080), vision_ai.face_x_to_crop_x(0.05, 1920, 1080), vision_ai.face_x_to_crop_x(0.95, 1920, 1080)))
+
+frames_test = vision_ai.sample_frames_bgr(str(video), 50.0, 65.0, max_frames=4)
+check("ffmpeg 파이프로 640x640 BGR 프레임 추출", len(frames_test) >= 2 and frames_test[0].shape == (640, 640, 3), len(frames_test))
+check("화면 움직임 점수 계산 (0~1)", 0.0 <= vision_ai.motion_score(frames_test) <= 1.0, vision_ai.motion_score(frames_test))
+check("timeline.json 에 vision_ai_used 기록", tl.get("vision_ai_used") is True, tl.get("vision_ai_used"))
+
+xml_outs = [o for o in outs if o["kind"] == "xml"]
+check("내보내기 시 Premiere/DaVinci XML 자동 생성", len(xml_outs) == 1 and Path(xml_outs[0]["path"]).is_file(), xml_outs)
+if xml_outs:
+    xroot = ET.parse(xml_outs[0]["path"]).getroot()
+    check("XMEML v5 유효성 및 clipitem 포함", xroot.tag == "xmeml" and len(xroot.findall(".//clipitem")) >= 2, xroot.tag)
 
 print(f"\n실패 {len(fails)}건", fails)
 sys.exit(1 if fails else 0)

@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 
 import time
 
-from . import analyze, captions, db, fetcher, hardware, watcher, worker
+from . import analyze, captions, db, export_xml, fetcher, hardware, learner, watcher, worker
 from .aspects import UnicutError, log, safe_api
 from .paths import DOWNLOAD_DIR, OUTPUT_DIR, WEB_DIR, WORK_DIR
 
@@ -246,6 +246,25 @@ def export(pid: int, body: dict | None = None):
     return ok(job_id=jid)
 
 
+@app.post("/api/projects/{pid}/export-xml")
+@safe_api
+def export_project_xml(pid: int):
+    """Premiere Pro / DaVinci Resolve 용 타임라인 XML 을 재인코딩 없이 즉시 저장합니다."""
+    p = db.get_project(pid)
+    if not p:
+        raise UnicutError("없는 프로젝트입니다.")
+    if not p.get("video_path") or not Path(p["video_path"]).is_file():
+        raise UnicutError("원본 영상 파일을 찾지 못했습니다.", "영상 위치가 바뀌지 않았는지 확인해주세요.")
+    cands = db.candidates(pid)
+    if not cands:
+        raise UnicutError("내보낼 후보가 없습니다.", "먼저 분석을 끝내주세요.")
+    out_dir = Path(p.get("out_dir") or (OUTPUT_DIR / safe(p["name"])))
+    xml_path = out_dir / "편집용_타임라인.xml"
+    export_xml.write_xmeml(xml_path, p, cands)
+    db.add_output(pid, None, "xml", str(xml_path))
+    return ok(path=str(xml_path), outputs=db.outputs(pid))
+
+
 @app.delete("/api/projects/{pid}")
 @safe_api
 def remove(pid: int):
@@ -333,6 +352,32 @@ def add_word(body: dict):
 def del_word(did: int):
     db.delete_correction(did)
     return ok(items=db.corrections())
+
+
+# ---------- 개인화 가중치 · 요구 학습 ----------
+@app.get("/api/learning")
+@safe_api
+def learning_status():
+    return ok(learning=learner.status(analyze.WEIGHTS))
+
+
+@app.post("/api/learning/fit")
+@safe_api
+def learning_fit():
+    return ok(learning=learner.fit_from_db(analyze.WEIGHTS))
+
+
+@app.put("/api/learning/prefs")
+@safe_api
+def learning_prefs(body: dict):
+    prefs, applied = learner.set_prefs(body or {})
+    return ok(prefs=prefs, applied=applied, learning=learner.status(analyze.WEIGHTS))
+
+
+@app.delete("/api/learning")
+@safe_api
+def learning_reset():
+    return ok(learning=learner.reset(analyze.WEIGHTS))
 
 
 # ---------- 대기열 ----------

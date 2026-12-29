@@ -20,7 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import analyze, captions, db, fetcher, hardware, importers, render, transcribe
+from . import analyze, audio_ai, captions, db, export_xml, fetcher, hardware, importers, learner, render, transcribe, vision_ai
 from .aspects import Cancelled, UnicutError, file_must_exist, log, stage
 from .media import browser_can_play, probe, run_ffmpeg
 from .paths import DOWNLOAD_DIR, OUTPUT_DIR, WORK_DIR
@@ -171,7 +171,15 @@ def s_audio(ctx: Ctx):
 
 @stage("소리 분석")
 def s_loud(ctx: Ctx):
-    np.save(ctx.path("loud.npy"), analyze.loudness_per_second(str(ctx.path("audio.wav"))))
+    wav = str(ctx.path("audio.wav"))
+    feats = analyze.audio_features_per_second(wav)
+    vad, vad_spans = analyze.speech_activity_per_second(wav)
+    np.save(ctx.path("loud.npy"), feats["loud"])
+    np.savez_compressed(
+        ctx.path("audio_feat.npz"),
+        loud=feats["loud"], flux=feats["flux"], pitch=feats["pitch"], vad=vad,
+    )
+    write_json(ctx.path("vad_spans.json"), vad_spans)
 
 
 @stage("말 알아듣기 (전체)")
@@ -200,24 +208,41 @@ def s_events(ctx: Ctx):
 
 
 def inputs(ctx: Ctx):
-    loud = np.load(ctx.path("loud.npy")) if ctx.path("loud.npy").exists() else None
+    feat_path = ctx.path("audio_feat.npz")
+    audio_feat = None
+    loud = None
+    if feat_path.exists():
+        with np.load(feat_path) as data:
+            audio_feat = {k: data[k].copy() for k in ("loud", "flux", "pitch", "vad") if k in data}
+        loud = audio_feat.get("loud")
+    elif ctx.path("loud.npy").exists():
+        loud = np.load(ctx.path("loud.npy"))
     segs = read_json(ctx.path("transcript.json"), []) if speech_mode(ctx) != "off" else []
     chat = read_json(ctx.path("chat.json"))
     dons = read_json(ctx.path("donations.json"))
     kws = analyze.DEFAULT_KEYWORDS + [k.strip() for k in (ctx.project.get("keywords") or "").split(",") if k.strip()]
-    return loud, segs, chat, dons, kws
+    return loud, audio_feat, segs, chat, dons, kws
+
+
+def _chat_lead_for(dur: float, loud, audio_feat, chat) -> tuple[int, int] | None:
+    if not chat or (audio_feat is None and (loud is None or not len(loud))):
+        return None
+    tmp_sig = analyze.build_signals(dur, loud, None, None, None, [], audio_feat=audio_feat)
+    return analyze.estimate_chat_lag(chat, tmp_sig["audio"]) if "audio" in tmp_sig else None
 
 
 @stage("1차 고르기")
 def s_prescore(ctx: Ctx):
     """말 없이 소리·채팅·후원으로만 후보를 넉넉히 고르고, 말을 알아들을 구간을 정합니다."""
     dur = ctx.project["duration"]
-    loud, _segs, chat, dons, kws = inputs(ctx)
-    sig = analyze.build_signals(dur, loud, None, chat, dons, kws)
-    score = analyze.combine(sig)
+    loud, audio_feat, _segs, chat, dons, kws = inputs(ctx)
+    lead = _chat_lead_for(dur, loud, audio_feat, chat)
+    sig = analyze.build_signals(dur, loud, None, chat, dons, kws, audio_feat=audio_feat, chat_lead=lead)
+    weights = learner.active_weights(analyze.WEIGHTS)
+    score = analyze.combine(sig, weights)
     wins = []
     for kind in ("short", "highlight"):
-        for c in analyze.pick_candidates(score, sig, dur, [], kind, extra=1.6):
+        for c in analyze.pick_candidates(score, sig, dur, [], kind, extra=2.0):
             wins.append((max(0.0, c["start"] - 8), min(dur, c["end"] + 8)))
     write_json(ctx.path("windows.json"), transcribe.merge(wins))
 
@@ -243,9 +268,14 @@ def s_speech_fast(ctx: Ctx):
 @stage("하이라이트 고르기")
 def s_score(ctx: Ctx):
     dur = ctx.project["duration"]
-    loud, segs, chat, dons, kws = inputs(ctx)
-    sig = analyze.build_signals(dur, loud, segs, chat, dons, kws)
-    score = analyze.combine(sig)
+    loud, audio_feat, segs, chat, dons, kws = inputs(ctx)
+    lead = _chat_lead_for(dur, loud, audio_feat, chat)
+    sig = analyze.build_signals(dur, loud, segs, chat, dons, kws, audio_feat=audio_feat, chat_lead=lead)
+    weights = learner.active_weights(analyze.WEIGHTS)
+    prefs = learner.get_prefs()
+    shapes = learner.active_shapes(prefs)
+    vad_spans = read_json(ctx.path("vad_spans.json"), [])
+    score = analyze.combine(sig, weights)
 
     mode = speech_mode(ctx)
     if mode == "fast":
@@ -257,9 +287,82 @@ def s_score(ctx: Ctx):
             score = score * mask
 
     corr = db.corrections()
-    items = analyze.pick_candidates(score, sig, dur, segs, "short") + analyze.pick_candidates(score, sig, dur, segs, "highlight")
+    div = bool(prefs.get("diversity", True))
+    # 오디오/비주얼 AI 로 2차 정밀 재정렬을 하기 위해 후보를 1.4배 넉넉히 뽑은 뒤 상위 count 개만 남깁니다
+    want_ai = prefs.get("audio_ai", "auto") != "off"
+    want_vis = prefs.get("vision_ai", "auto") != "off"
+    pool_extra = 1.4 if (want_ai or want_vis) else 1.0
+    shorts = analyze.pick_candidates(score, sig, dur, segs, "short", extra=pool_extra, shapes=shapes, vad_spans=vad_spans, diversity=div)
+    hls = analyze.pick_candidates(score, sig, dur, segs, "highlight", extra=pool_extra, shapes=shapes, vad_spans=vad_spans, diversity=div)
+    items = shorts + hls
+
+    # 1) YAMNet 오디오 이벤트 AI — 최악 사양(Tier 0)부터 기본 ON (웃음·환호·BGM 경고·1024차원 취향 임베딩)
+    audio_ai_used = False
+    if want_ai and items and ctx.path("audio.wav").exists():
+        ai_res, audio_ai_used = audio_ai.analyze_candidates(str(ctx.path("audio.wav")), items)
+        if audio_ai_used:
+            proto = learner.load_audio_prototype()
+            emb_map: dict[str, np.ndarray] = {}
+            for it, r in zip(items, ai_res):
+                if not r:
+                    continue
+                if r["laugh"] >= 0.15:
+                    it["reasons"]["laugh"] = r["laugh"]
+                if r["excite"] >= 0.15:
+                    it["reasons"]["excite"] = r["excite"]
+                if r["bgm_warn"]:
+                    it["reasons"]["bgm_warn"] = 1
+                mult = 1.0
+                if prefs.get("laugh_boost", True):
+                    mult += 0.14 * r["laugh"] + 0.10 * r["excite"]
+                if prefs.get("bgm_penalty", True) and r["bgm_warn"]:
+                    mult *= 0.85
+                if r.get("embedding") is not None:
+                    emb_map[f"k_{it['kind']}_{int(round(float(it['peak'])))}"] = r["embedding"]
+                    if proto is not None:
+                        sim = max(0.0, audio_ai.cosine_sim(r["embedding"], proto))
+                        if sim >= 0.25:
+                            it["reasons"]["taste"] = round(sim, 3)
+                            mult += 0.12 * sim
+                it["score"] = round(float(it["score"]) * mult, 4)
+            if emb_map:
+                np.savez_compressed(ctx.path("audio_emb.npz"), **emb_map)
+
+    # 2) YuNet 얼굴 자동 추적 + 화면 움직임 AI — 최악 사양(Tier 0)부터 기본 ON
+    vision_ai_used = False
+    v_path = ctx.project.get("video_path") or ""
+    if want_vis and items and v_path:
+        vis_res, face_used = vision_ai.analyze_candidates(
+            v_path, items, int(ctx.project.get("width") or 0), int(ctx.project.get("height") or 0),
+            use_face=True, max_frames=6,
+        )
+        vision_ai_used = bool(vis_res)
+        for it, vr in zip(items, vis_res):
+            if vr["motion"] >= 0.15:
+                it["reasons"]["visual"] = vr["motion"]
+                it["score"] = round(float(it["score"]) * (1.0 + 0.10 * vr["motion"]), 4)
+            if it["kind"] == "short" and vr["crop_x"] is not None:
+                it["crop_x"] = vr["crop_x"]
+                it["reasons"]["face_crop"] = 1
+            else:
+                it.setdefault("crop_x", 0.5)
+    else:
+        for it in items:
+            it["crop_x"] = 0.5
+
+    # AI 정밀 채점 후 종류별 상위 count 개 확정 및 순위·기본 '넣기' 부여
+    reordered = []
+    for kind in ("short", "highlight"):
+        grp = sorted([x for x in items if x["kind"] == kind], key=lambda x: -x["score"])[: shapes[kind]["count"]]
+        pick_n = shapes[kind]["pick"]
+        for rk, x in enumerate(grp, 1):
+            x["rank"] = rk
+            x["picked"] = 1 if rk <= pick_n else 0
+        reordered.extend(grp)
+    items = reordered
+
     for it in items:
-        it["crop_x"] = 0.5
+        it.setdefault("crop_x", 0.5)
         it["text"] = captions.apply_corrections(it["text"], corr)
     db.replace_candidates(ctx.pid, items)
 
@@ -268,8 +371,11 @@ def s_score(ctx: Ctx):
         m = len(x) // k * k
         return np.round(x[:m].reshape(-1, k).max(axis=1), 3).tolist() if m else []
     write_json(ctx.path("timeline.json"), {
-        "step": 10, "total": down(analyze.combine(sig)), "signals": {k: down(v) for k, v in sig.items()},
+        "step": 10, "total": down(analyze.combine(sig, weights)), "signals": {k: down(v) for k, v in sig.items()},
         "speech_mode": mode, "windows": read_json(ctx.path("windows.json"), []) if mode == "fast" else [],
+        "weights": weights, "chat_lead": list(lead) if lead else list(analyze.DEFAULT_CHAT_LEAD),
+        "chat_lead_auto": lead is not None, "ai_tier": ctx.profile.ai_tier,
+        "audio_ai_used": audio_ai_used, "vision_ai_used": vision_ai_used,
     })
     if not items:
         raise UnicutError("하이라이트 후보를 찾지 못했습니다.", "영상이 너무 짧거나(1분 이하) 소리가 거의 없습니다.")
@@ -288,7 +394,8 @@ def reuse_previous(ctx: Ctx):
     except OSError:
         return
     if ctx.payload.get("force") or read_json(fp_file) != now_fp:
-        for name in ("audio.wav", "loud.npy", "transcript.json", "transcript_meta.json", "preview.mp4", "probe.json"):
+        for name in ("audio.wav", "loud.npy", "audio_feat.npz", "vad_spans.json", "audio_emb.npz",
+                     "transcript.json", "transcript_meta.json", "preview.mp4", "probe.json"):
             ctx.path(name).unlink(missing_ok=True)
         write_json(fp_file, now_fp)
         return
@@ -353,6 +460,14 @@ def run_render(ctx: Ctx):
         plan.append(("concat", 5))
     ctx.set_plan(plan)
     db.update_project(ctx.pid, status="rendering")
+
+    # 편집 프로그램(Premiere Pro / DaVinci Resolve)용 XML 을 먼저 저장 (outputs 목록에서 최신 영상이 맨 위에 오도록)
+    try:
+        xml_path = out_dir / "편집용_타임라인.xml"
+        export_xml.write_xmeml(xml_path, p, shorts + hls)
+        db.add_output(ctx.pid, ctx.job["id"], "xml", str(xml_path))
+    except Exception as e:
+        log.info("편집용 XML 저장 건너뜀: %s", e)
 
     for i, c in enumerate(shorts, 1):
         name = out_dir / f"쇼츠_{i:02d}_{render.clock(c['start'])}.mp4"

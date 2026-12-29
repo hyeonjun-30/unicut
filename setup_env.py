@@ -33,6 +33,8 @@ from pathlib import Path
 
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 FFMPEG_API = "https://api.github.com/repos/GyanD/codexffmpeg/releases/latest"  # gyan.dev 공식 빌드의 GitHub 배포처
+# GTX 10xx(Pascal, compute_cap < 7.5) 는 드라이버가 nvenc 12.2/13.0 한계라 최신 ffmpeg 9.x(13.1 요구)에서 NVENC 가 실패합니다.
+FFMPEG_LEGACY_NVENC_URL = "https://github.com/GyanD/codexffmpeg/releases/download/7.0.2/ffmpeg-7.0.2-essentials_build.zip"
 UA = {"User-Agent": "unicut-setup", "Accept": "application/vnd.github+json"}
 
 # 단계별 진행률 구간 (전체 0~1 중 어디쯤인지)
@@ -112,9 +114,25 @@ def ffmpeg_ready(home: Path) -> bool:
     return shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
 
 
+def needs_legacy_nvenc() -> bool:
+    """GTX 10xx 등 구형 NVIDIA GPU(compute_cap < 7.5)면 NVENC 12.2 호환 ffmpeg(7.0.2)를 씁니다."""
+    exe = shutil.which("nvidia-smi")
+    if not exe:
+        return False
+    try:
+        r = subprocess.run([exe, "--query-gpu=compute_cap", "--format=csv,noheader"], capture_output=True, text=True,
+                           timeout=15, creationflags=NO_WINDOW)
+        caps = [float(x.strip()) for x in r.stdout.splitlines() if x.strip() and x.strip() != "[N/A]"]
+        return bool(caps) and max(caps) < 7.5
+    except Exception:
+        return False
+
+
 def ffmpeg_url() -> str:
     if os.environ.get("UNICUT_FFMPEG_URL"):
         return os.environ["UNICUT_FFMPEG_URL"]
+    if needs_legacy_nvenc():
+        return FFMPEG_LEGACY_NVENC_URL
     req = urllib.request.Request(FFMPEG_API, headers=UA)
     with urllib.request.urlopen(req, timeout=30) as r:
         rel = json.load(r)

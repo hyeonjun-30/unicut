@@ -4,7 +4,7 @@
 
   var view = document.getElementById("view");
   var timer = null;
-  var SIG_HEX = { audio: "#d9a441", speech: "#8fb4e8", chat: "#5fae84", donation: "#e5482f" };
+  var SIG_HEX = { audio: "#d9a441", speech: "#8fb4e8", chat: "#5fae84", donation: "#e5482f", laugh: "#f0b44c", excite: "#ef7a5c", visual: "#66c2a5", taste: "#a48ce6" };
   var STATE = { new: "대기", downloading: "받는 중", analyzing: "분석 중", ready: "검토할 차례", rendering: "내보내는 중", done: "내보내기 끝", failed: "문제 있음",
                 queued: "대기", running: "진행 중", cancelling: "멈추는 중", cancelled: "멈춤" };
   var SPEECH = { auto: "이 PC 에 맞게", fast: "후보 구간만 (빠름)", full: "전체 (정확)", off: "건너뛰기" };
@@ -467,7 +467,8 @@
     box.innerHTML = list.map(function (c) {
       var sel = c.id === selected;
       var bars = Object.keys(c.reasons || {}).map(function (k) {
-        return "<div>" + esc(P.labels[k] || k) + '<i><b style="width:' + pct(c.reasons[k]) + ";background:" + SIG_HEX[k] + '"></b></i></div>';
+        if (k === "bgm_warn" || k === "face_crop") return "";
+        return "<div>" + esc(P.labels[k] || k) + '<i><b style="width:' + pct(c.reasons[k]) + ";background:" + (SIG_HEX[k] || "#9aa0a6") + '"></b></i></div>';
       }).join("");
       var edit = sel ? (
         '<div class="cand-edit">' +
@@ -479,10 +480,14 @@
           '<button class="btn sm ghost" data-act="e-">끝 −1초</button><button class="btn sm ghost" data-act="e+">+1초</button>' +
           (c.kind === "short" && !vertical() ? '<span class="sep"></span><label class="small muted">자를 위치 <input type="range" min="0" max="1" step="0.01" value="' + c.crop_x + '" data-act="crop"></label>' : "") +
         "</div>") : "";
+      var aiTags = (c.reasons && c.reasons.face_crop ? '<span class="tag">얼굴 맞춤</span>' : "") +
+        (c.reasons && c.reasons.laugh >= 0.35 ? '<span class="tag">웃음</span>' : "") +
+        (c.reasons && c.reasons.excite >= 0.35 ? '<span class="tag">환호</span>' : "") +
+        (c.reasons && c.reasons.bgm_warn ? '<span class="tag">BGM 주의</span>' : "");
       return '<div class="cand' + (sel ? " sel" : "") + (c.picked ? " picked" : "") + '" data-id="' + c.id + '">' +
         '<div class="cand-top"><span class="rank">' + c.rank + '</span><span class="time">' + clock(c.start) + " – " + clock(c.end) +
           '</span><span class="len">' + Math.round(c.end - c.start) + "초</span>" +
-          (c.edited ? '<span class="tag">자막 고침</span>' : "") +
+          (c.edited ? '<span class="tag">자막 고침</span>' : "") + aiTags +
           '<label class="pick small muted check" title="Y 넣기 / N 빼기"><input type="checkbox" class="pickbox" data-act="pick"' + (c.picked ? " checked" : "") + "> 넣기</label></div>" +
         (c.text ? '<div class="cand-text">' + esc(c.text) + "</div>" : "") +
         '<div class="bars">' + bars + "</div>" + edit + "</div>";
@@ -828,8 +833,8 @@
           '<label class="check small muted"><input type="checkbox" id="x-sub" checked> 자막 넣기</label></div>' +
         '<div class="row"><label class="check"><input type="checkbox" id="x-hl" checked> 가로 하이라이트 모음 <span class="dim" id="x-hc"></span></label>' +
           '<label class="check small muted"><input type="checkbox" id="x-hsub"> 자막 넣기</label></div>' +
-        '<button class="btn rec" id="x-go">내보내기</button>' +
-        '<div class="small dim">소리는 쇼츠 기준 음량(-14 LUFS)으로 맞추고, 자막은 .srt 파일로도 같이 저장합니다.</div>' +
+        '<div class="inline"><button class="btn rec" id="x-go">내보내기</button><button class="btn" id="x-xml" type="button">프리미어·다빈치 XML 저장</button></div>' +
+        '<div class="small dim">소리는 쇼츠 기준 음량(-14 LUFS)으로 맞추고, 자막(.srt)과 편집용 타임라인(.xml)도 같이 저장합니다.</div>' +
         '<div class="small dim" id="x-where"></div>' +
       '</div><ul class="outs" id="outs"></ul></div></div>';
   }
@@ -857,6 +862,14 @@
         });
         toast("대기열에 넣었습니다.");
         await loadProject(P.project.id, false);
+      });
+    });
+    $("#x-xml").addEventListener("click", function () {
+      busy($("#x-xml"), async function () {
+        var r = await api("POST", "/api/projects/" + P.project.id + "/export-xml");
+        P.outputs = r.outputs || P.outputs;
+        drawOutputs();
+        toast("프리미어·다빈치용 XML 을 저장했습니다.");
       });
     });
     drawOutputs();
@@ -918,11 +931,12 @@
     poll(draw, 1500);
   }
 
-  /* ---------- 사양 · 사전 ---------- */
+  /* ---------- 사양 · 학습 · 사전 ---------- */
   async function settings() {
     clearInterval(timer);
-    view.innerHTML = '<div class="head"><div><h1>이 PC 사양</h1><p>사양을 보고 영상 만드는 방법과 음성 인식 모델을 정했습니다. 느리거나 실패하면 여기서 낮춰보세요.</p></div>' +
+    view.innerHTML = '<div class="head"><div><h1>이 PC 사양</h1><p>사양을 보고 영상 만드는 방법과 AI 등급·음성 인식 모델을 정했습니다. 느리거나 실패하면 여기서 낮춰보세요.</p></div>' +
       '<button class="btn" id="redetect">다시 확인</button></div><div class="panel"><div class="pb" id="hw">확인하는 중…</div></div>' +
+      '<div class="panel mt"><div class="ph"><h2>내 취향 학습 · 요구 설정</h2><span class="small dim">넣기/빼기·구간 조절·요구 문장을 이 PC 안에서만 학습합니다</span></div><div class="pb" id="learn"></div></div>' +
       '<div class="panel mt"><div class="ph"><h2>교정 사전</h2><span class="small dim">음성 인식이 자주 틀리는 별명·고유명사</span></div><div class="pb" id="dict"></div></div>' +
       '<div class="panel mt"><div class="ph"><h2>폴더 감시 · 받기</h2></div><div class="pb" id="watch"></div></div>';
     $("#redetect").addEventListener("click", function () {
@@ -930,10 +944,78 @@
     });
     var r = await api("GET", "/api/hardware");
     drawHw(r.profile);
+    var lr = await api("GET", "/api/learning");
+    drawLearning(lr.learning);
     var d = await api("GET", "/api/dictionary");
     drawDict(d.items);
     var st = await api("GET", "/api/settings");
     drawWatch(st);
+  }
+
+  function drawLearning(L) {
+    var box = $("#learn");
+    if (!box || !L) return;
+    var w = L.weights || {}, pr = L.prefs || {}, b = L.boundaries || {};
+    var boundTxt = b.short ? ("쇼츠 앞 " + b.short.before + "초 · 뒤 " + b.short.after + "초 (" + b.short.samples + "건)") : "기본값 (앞 22초 · 뒤 13초)";
+    box.innerHTML =
+      '<div class="spec">' +
+        "<div>학습 상태</div><div>" + (L.active ? "적용 중 (표본 " + (L.pairs || 0) + "쌍 · 프로젝트 " + (L.projects || 0) + "개" + (L.audio_proto_samples ? " · 소리 취향 " + L.audio_proto_samples + "건" : "") + ")" : "기본 규칙 사용 중 (현재 모인 선택 쌍 " + (L.available_pairs || 0) + "개)") + "</div>" +
+        "<div>신호 가중치</div><div>소리 " + (w.audio || 1) + " · 말 " + (w.speech || 1) + " · 채팅 " + (w.chat || 1.2) + " · 후원 " + (w.donation || 1.5) + "</div>" +
+        "<div>컷 호흡</div><div>" + esc(boundTxt) + "</div>" +
+      "</div>" +
+      '<div class="inline mt-s"><button class="btn main sm" id="l-fit">내 선택으로 지금 학습</button><button class="btn sm ghost" id="l-reset">학습 초기화</button></div>' +
+      '<div class="field mt"><label>원하는 스타일 요구 <span class="dim">(문장으로 적으면 아래 설정에 자동 반영)</span></label>' +
+        '<input class="input" id="l-note" value="' + esc(pr.note || "") + '" placeholder="예) 30초 이하로 짧게, 웃음·텐션 위주, BGM 빼줘"></div>' +
+      '<div class="grid2">' +
+        '<div class="field"><label>오디오 이벤트 AI (웃음·환호·BGM 경고)</label><select class="input" id="l-aiai">' +
+          opt("auto", "자동 (모든 PC 최대 성능 ON)", pr.audio_ai) +
+          opt("on", "항상 켜기 (15MB 모델)", pr.audio_ai) +
+          opt("off", "끄기", pr.audio_ai) + "</select></div>" +
+        '<div class="field"><label>비주얼 AI (얼굴 자동 크롭 · 화면 움직임)</label><select class="input" id="l-visai">' +
+          opt("auto", "자동 (모든 PC 최대 성능 ON)", pr.vision_ai) +
+          opt("on", "항상 켜기 (232KB 모델)", pr.vision_ai) +
+          opt("off", "끄기 (가운데 고정)", pr.vision_ai) + "</select></div>" +
+      "</div>" +
+      '<div class="field"><label>쇼츠 최대 길이 (초)</label><input class="input" id="l-maxs" type="number" min="15" max="59" value="' + esc(pr.max_short_sec || 59) + '"></div>' +
+      '<div class="inline mt-s">' +
+        '<label class="check small"><input type="checkbox" id="l-bgm"' + (pr.bgm_penalty ? " checked" : "") + "> BGM 저작권 구간 감점</label>" +
+        '<label class="check small"><input type="checkbox" id="l-laugh"' + (pr.laugh_boost ? " checked" : "") + "> 웃음·환호 가점</label>" +
+        '<label class="check small"><input type="checkbox" id="l-div"' + (pr.diversity ? " checked" : "") + "> 다양한 장면 골고루(MMR)</label>" +
+      "</div>" +
+      '<button class="btn mt-s" id="l-save">요구 설정 저장</button>';
+
+    $("#l-fit").addEventListener("click", function () {
+      busy($("#l-fit"), async function () {
+        var r = await api("POST", "/api/learning/fit");
+        drawLearning(r.learning);
+        toast(r.learning.active ? "선택 기록으로 취향을 학습했습니다. 다음 분석부터 반영됩니다." : "넣기/빼기 기록이 5쌍 이상 모이면 학습이 켜집니다.");
+      });
+    });
+    $("#l-reset").addEventListener("click", function () {
+      busy($("#l-reset"), async function () {
+        var r = await api("DELETE", "/api/learning");
+        drawLearning(r.learning);
+        toast("학습을 기본값으로 되돌렸습니다.");
+      });
+    });
+    $("#l-save").addEventListener("click", function () {
+      busy($("#l-save"), async function () {
+        var note = $("#l-note").value;
+        var body = {
+          note: note,
+          audio_ai: $("#l-aiai").value,
+          vision_ai: $("#l-visai").value,
+          bgm_penalty: $("#l-bgm").checked,
+          laugh_boost: $("#l-laugh").checked,
+          diversity: $("#l-div").checked
+        };
+        // 요구 문장에 길이가 안 적혀 있을 때만 숫자 칸 값 전송 (문장 요구 우선 반영)
+        if (!/\d{2}\s*초/.test(note) && !/짧게|숏폼|빠르게/.test(note)) body.max_short_sec = Number($("#l-maxs").value) || 59;
+        var r = await api("PUT", "/api/learning/prefs", body);
+        drawLearning(r.learning);
+        toast("요구 설정을 저장했습니다. 다음 분석부터 적용됩니다.");
+      });
+    });
   }
 
   function drawWatch(st) {
@@ -992,14 +1074,17 @@
 
   function drawHw(p) {
     var gpus = (p.gpus || []).map(function (g) { return esc(g.name) + " · " + Math.round(g.vram_mb / 1024 * 10) / 10 + "GB"; }).join("<br>") || "NVIDIA 그래픽카드 없음";
+    var feats = (p.ai_features || []).map(function (f) { return "<li>" + esc(f) + "</li>"; }).join("");
     $("#hw").innerHTML =
       '<div class="spec">' +
         "<div>운영체제</div><div>" + esc(p.os) + "</div>" +
         "<div>CPU</div><div>" + esc(p.cpu) + " · " + p.cores + "스레드</div>" +
         "<div>메모리</div><div>" + p.ram_gb + "GB</div>" +
         "<div>그래픽카드</div><div>" + gpus + "</div>" +
+        "<div>AI 등급</div><div><strong>" + esc(p.ai_tier_label || ("Tier " + (p.ai_tier || 0))) + "</strong></div>" +
       "</div>" +
       '<ul class="notes">' + (p.notes || []).map(function (n) { return "<li>" + esc(n) + "</li>"; }).join("") + "</ul>" +
+      (feats ? '<div class="small muted mt-s">이 사양에서 자동으로 켜지는 AI 기능</div><ul class="notes">' + feats + "</ul>" : "") +
       '<div class="grid2 mt">' +
         '<div class="field"><label>영상 만들기</label><select class="input" id="h-enc">' +
           opt("h264_nvenc", "NVIDIA 그래픽카드 (빠름)", p.encoder) + opt("h264_qsv", "인텔 내장 그래픽", p.encoder) +

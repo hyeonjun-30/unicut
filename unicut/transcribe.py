@@ -51,13 +51,18 @@ def load_model(profile: Profile):
 
 
 def _options(profile: Profile, hotwords: str) -> dict:
+    # 한국어 라이브 방송 구어체·리액션·별명 인식률을 높이기 위한 힌트
+    prompt = "한국어 인터넷 방송 대화입니다. 리액션, 웃음, 게임 용어, 별명을 자연스럽게 적습니다."
+    if hotwords:
+        prompt += " 주요 단어: " + ", ".join(hotwords.split()[:25])
     opt = dict(
         language="ko",
         vad_filter=True,                   # 말 없는 구간은 건너뜀 → 빠르고, 헛소리(환각)도 줄어듦
-        vad_parameters={"min_silence_duration_ms": 500},
+        vad_parameters={"min_silence_duration_ms": 450},
         word_timestamps=True,              # 단어마다 시각 → 자막을 말에 딱 맞춤
         condition_on_previous_text=False,  # 긴 방송에서 같은 문장이 반복되는 현상 방지
-        beam_size=5 if profile.whisper_device == "cuda" else 1,
+        beam_size=5 if profile.whisper_device == "cuda" else 3,  # CPU 최악 환경에서도 품질 우선
+        initial_prompt=prompt,
     )
     if hotwords:
         opt["hotwords"] = hotwords         # 별명·고유명사를 미리 알려주면 덜 틀립니다
