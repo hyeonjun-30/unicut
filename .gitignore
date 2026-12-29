@@ -44,3 +44,6 @@ src-tauri/target/
 src-tauri/gen/
 src-tauri/resources/
 *.key.pub
+
+# 내부 인수인계 문서 (로컬 전용)
+인수인계.md
