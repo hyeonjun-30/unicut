@@ -1,0 +1,8 @@
+# unicut 이 쓰는 파이썬 모듈 — 설치하기.bat 이 이걸 보고 설치합니다
+fastapi>=0.115
+uvicorn>=0.30
+numpy>=1.26
+psutil>=5.9
+faster-whisper>=1.1
+# 킥·숲 다시보기 받기. curl-cffi 는 킥의 봇 차단을 넘는 브라우저 흉내
+yt-dlp[default,curl-cffi]>=2026.12.12

@@ -1,0 +1,16 @@
+{
+  "name": "unicut",
+  "version": "0.4.0",
+  "private": true,
+  "description": "unicut — 방송 다시보기에서 쇼츠·하이라이트 뽑기 (Windows 데스크톱 앱)",
+  "scripts": {
+    "prepare:dist": "node scripts/prepare-dist.mjs",
+    "set-version": "node scripts/set-version.mjs",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.2.0"
+  }
+}

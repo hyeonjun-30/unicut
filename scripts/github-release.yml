@@ -1,0 +1,47 @@
+name: unicut Desktop Release (Windows .exe)
+
+# 셀러킷과 같은 방식: v 로 시작하는 태그를 올리면 GitHub 서버가 .exe 와 latest.json 을 만들어 Releases 에 올립니다.
+# 설치된 unicut 은 켤 때 latest.json 을 보고 "새 버전" 바를 띄웁니다.
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: 코드 체크아웃
+        uses: actions/checkout@v4
+
+      - name: Node.js 설정
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Rust 툴체인 설정
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 의존성 설치
+        run: npm install
+
+      - name: 파이썬 엔진 문법 검사 (설치 파일에 깨진 코드가 들어가지 않게)
+        run: python -m compileall -q unicut setup_env.py
+
+      - name: Tauri Windows 설치파일(.exe) 빌드 및 GitHub Release 업로드
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: v__VERSION__
+          releaseName: 'unicut v__VERSION__'
+          releaseBody: 'unicut Windows 설치 파일입니다. 이미 설치된 PC에서는 켤 때 위쪽에 업데이트 바가 뜹니다.'
+          releaseDraft: false
+          prerelease: false

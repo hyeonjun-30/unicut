@@ -1,0 +1,46 @@
+# OS
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# 에디터 · 도구 설정
+.vscode/
+.idea/
+.claude/
+
+# 빌드 결과 (Cloudflare 가 build.sh 로 매번 새로 만듭니다)
+dist/
+
+# 작업 파일
+*.log
+*.tmp
+~$*
+
+# 비밀 — 올라가면 안 되는 것 ★
+# .dev.vars 는 wrangler 가 로컬에서 쓰는 환경변수 파일입니다.
+# service_role 키가 여기 들어가는데, 공개되면 RLS 를 통째로 우회당합니다.
+.env
+.env.*
+.dev.vars
+.dev.vars.*
+*.pem
+*.key
+
+# 설치물 · 도구 찌꺼기
+node_modules/
+.wrangler/
+
+# unicut
+.venv/
+data/
+logs/
+결과물/
+__pycache__/
+*.pyc
+
+# 데스크톱 앱 빌드
+dist/
+src-tauri/target/
+src-tauri/gen/
+src-tauri/resources/
+*.key.pub

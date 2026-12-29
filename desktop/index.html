@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>unicut</title>
+<link rel="stylesheet" href="splash.css">
+<script src="splash.js" defer></script>
+</head>
+<body>
+<main class="box">
+  <div class="logo"><i></i>unicut</div>
+  <h1 id="title">켜는 중</h1>
+  <p id="msg" class="msg">잠시만 기다려주세요.</p>
+  <div class="bar"><i id="fill"></i></div>
+  <ol class="steps" id="steps">
+    <li data-step="python">전용 파이썬 환경</li>
+    <li data-step="packages">음성 인식·영상 받기 모듈</li>
+    <li data-step="gpu">그래픽카드 가속 (NVIDIA 만)</li>
+    <li data-step="ffmpeg">영상 처리 도구 (ffmpeg)</li>
+    <li data-step="start">unicut 켜기</li>
+  </ol>
+  <p class="note" id="note">처음 한 번만 필요한 것을 받습니다. 인터넷 속도에 따라 3~10분 걸립니다.<br>다음부터는 바로 켜집니다.</p>
+  <div class="error hidden" id="error">
+    <b>준비하다 멈췄습니다</b>
+    <p id="error-text"></p>
+    <div class="acts">
+      <button id="retry" class="main">다시 시도</button>
+      <button id="logs">기록 폴더 열기</button>
+      <button id="reset">처음부터 다시 준비</button>
+    </div>
+  </div>
+</main>
+</body>
+</html>

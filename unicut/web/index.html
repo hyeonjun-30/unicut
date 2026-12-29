@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>unicut</title>
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/style.css">
+<script src="/assets/app.js" defer></script>
+</head>
+<body>
+<header class="bar">
+  <a class="logo" href="#/">unicut</a><span class="ver" id="ver"></span>
+  <nav>
+    <a href="#/" data-nav="home">프로젝트</a>
+    <a href="#/queue" data-nav="queue">대기열 <span class="count" id="queue-count"></span></a>
+    <a href="#/settings" data-nav="settings">이 PC 사양</a>
+  </nav>
+</header>
+<div class="update hidden" id="update"><span id="update-text"></span><button class="btn sm main" id="update-go">지금 업데이트</button><button class="btn sm" id="update-later">나중에</button></div>
+<main id="view"></main>
+<div class="toast" id="toast" role="status"></div>
+</body>
+</html>

@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "unicut 기본 창 — 준비 화면(앱 안)과 unicut 화면(이 PC 의 127.0.0.1:5530) 둘 다에서 업데이트 확인·재시작을 쓸 수 있게",
+  "windows": ["main"],
+  "remote": {
+    "urls": ["http://127.0.0.1:5530/*"]
+  },
+  "permissions": [
+    "core:default",
+    "updater:default",
+    "process:allow-restart"
+  ]
+}
