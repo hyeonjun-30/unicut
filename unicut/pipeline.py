@@ -364,6 +364,7 @@ def s_score(ctx: Ctx):
     for it in items:
         it.setdefault("crop_x", 0.5)
         it["text"] = captions.apply_corrections(it["text"], corr)
+        it["title"] = captions.auto_title(it, captions.lines_for(it, segs, corr))
     db.replace_candidates(ctx.pid, items)
 
     def down(x):  # 화면의 타임라인용 — 10초에 하나씩
@@ -469,14 +470,25 @@ def run_render(ctx: Ctx):
     except Exception as e:
         log.info("편집용 XML 저장 건너뜀: %s", e)
 
+    vad_spans = read_json(ctx.path("vad_spans.json"), [])
+    short_style = str(ctx.payload.get("short_style") or "variety")
+    short_layout = str(ctx.payload.get("short_layout") or "blur")
+    short_title_bar = bool(ctx.payload.get("short_title_bar", True))
+    short_hook = bool(ctx.payload.get("short_hook", False))
+    short_jumpcut = bool(ctx.payload.get("short_jumpcut", False))
+
     for i, c in enumerate(shorts, 1):
         name = out_dir / f"쇼츠_{i:02d}_{render.clock(c['start'])}.mp4"
         lines = captions.lines_for(c, segs, corr)
 
         @stage(f"쇼츠 {i}/{len(shorts)}")
         def one(ctx_, c=c, name=name, lines=lines):
-            render.render_short(src, c, lines, p["width"], p["height"], name, ctx_.work, ctx_.profile,
-                                bool(ctx_.payload.get("subtitles_short", True)), ctx_.progress, ctx_.should_stop)
+            render.render_short(
+                src, c, lines, p["width"], p["height"], name, ctx_.work, ctx_.profile,
+                bool(ctx_.payload.get("subtitles_short", True)), ctx_.progress, ctx_.should_stop,
+                style=short_style, layout=short_layout, title_bar=short_title_bar,
+                hook=short_hook, jumpcut=short_jumpcut, vad_spans=vad_spans,
+            )
             db.add_output(ctx_.pid, ctx_.job["id"], "short", str(name))
         step(ctx, f"short:{c['id']}", f"쇼츠 만들기 {i}/{len(shorts)}", one)
 

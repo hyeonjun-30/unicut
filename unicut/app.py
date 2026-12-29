@@ -242,6 +242,11 @@ def export(pid: int, body: dict | None = None):
         "shorts": bool(body.get("shorts", True)), "highlight": bool(body.get("highlight", True)),
         "subtitles_short": bool(body.get("subtitles_short", True)),
         "subtitles_highlight": bool(body.get("subtitles_highlight", False)),
+        "short_style": str(body.get("short_style") or "variety"),
+        "short_layout": str(body.get("short_layout") or "blur"),
+        "short_title_bar": bool(body.get("short_title_bar", True)),
+        "short_hook": bool(body.get("short_hook", False)),
+        "short_jumpcut": bool(body.get("short_jumpcut", False)),
     })
     return ok(job_id=jid)
 

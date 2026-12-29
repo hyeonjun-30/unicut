@@ -479,6 +479,7 @@
           '<button class="btn sm ghost" data-act="s-">시작 −1초</button><button class="btn sm ghost" data-act="s+">+1초</button>' +
           '<button class="btn sm ghost" data-act="e-">끝 −1초</button><button class="btn sm ghost" data-act="e+">+1초</button>' +
           (c.kind === "short" && !vertical() ? '<span class="sep"></span><label class="small muted">자를 위치 <input type="range" min="0" max="1" step="0.01" value="' + c.crop_x + '" data-act="crop"></label>' : "") +
+          (c.kind === "short" ? '<div class="mt-s" style="width:100%"><input class="input" data-act="title" value="' + esc(c.title || "") + '" placeholder="상단 제목 띠 (비우면 자동 추천)"></div>' : "") +
         "</div>") : "";
       var aiTags = (c.reasons && c.reasons.face_crop ? '<span class="tag">얼굴 맞춤</span>' : "") +
         (c.reasons && c.reasons.laugh >= 0.35 ? '<span class="tag">웃음</span>' : "") +
@@ -501,7 +502,7 @@
       });
       $$("[data-act]", el).forEach(function (b) {
         var act = b.getAttribute("data-act");
-        var evName = act === "crop" ? "input" : act === "pick" ? "change" : "click";
+        var evName = (act === "crop" || act === "title") ? "input" : act === "pick" ? "change" : "click";
         b.addEventListener(evName, function (ev) { ev.stopPropagation(); onAct(id, act, b); });
       });
     });
@@ -550,6 +551,7 @@
     if (act === "play") { vid.currentTime = c.start; quiet(vid.play()); return; }
     if (act === "pick") { setPicked(c, el.checked); drawCands(); drawTimeline(); return; }
     if (act === "crop") { c.crop_x = Number(el.value); layout(); saveCand(c, { crop_x: c.crop_x }); return; }
+    if (act === "title") { c.title = el.value.slice(0, 40); saveCand(c, { title: c.title }); return; }
     var s = c.start, e = c.end;
     if (act === "in") s = now;
     if (act === "out") e = now;
@@ -831,7 +833,23 @@
       '<div class="opts">' +
         '<div class="row"><label class="check"><input type="checkbox" id="x-shorts" checked> 세로 쇼츠 <span class="dim" id="x-sc"></span></label>' +
           '<label class="check small muted"><input type="checkbox" id="x-sub" checked> 자막 넣기</label></div>' +
-        '<div class="row"><label class="check"><input type="checkbox" id="x-hl" checked> 가로 하이라이트 모음 <span class="dim" id="x-hc"></span></label>' +
+        '<div class="grid2">' +
+          '<div class="field"><label>쇼츠 자막 스타일</label><select class="input" id="x-style">' +
+            '<option value="variety" selected>예능 · 코이티비 (단어 팝업 강조 · 추천)</option>' +
+            '<option value="pop">도파민 팝 · 호르모지 (큰 탄성 강조)</option>' +
+            '<option value="vlog">감성 브이로그 · 깜비 (어두운 박스)</option>' +
+            '<option value="clean">심플 (기본 흰 자막)</option></select></div>' +
+          '<div class="field"><label>가로 영상 배치</label><select class="input" id="x-layout">' +
+            '<option value="blur" selected>흐린 배경 + 풀화면 (브이로그 · 야방 추천)</option>' +
+            '<option value="crop">꽉 찬 세로 (얼굴 자동 추적)</option>' +
+            '<option value="split">위 얼굴 줌 + 아래 전체 (2분할)</option></select></div>' +
+        "</div>" +
+        '<div class="inline">' +
+          '<label class="check small"><input type="checkbox" id="x-title" checked> 상단 제목 띠</label>' +
+          '<label class="check small"><input type="checkbox" id="x-hook"> 맨 앞 1.5초 훅</label>' +
+          '<label class="check small"><input type="checkbox" id="x-jump"> 무음 자동 점프컷</label>' +
+        "</div>" +
+        '<div class="row mt-s"><label class="check"><input type="checkbox" id="x-hl" checked> 가로 하이라이트 모음 <span class="dim" id="x-hc"></span></label>' +
           '<label class="check small muted"><input type="checkbox" id="x-hsub"> 자막 넣기</label></div>' +
         '<div class="inline"><button class="btn rec" id="x-go">내보내기</button><button class="btn" id="x-xml" type="button">프리미어·다빈치 XML 저장</button></div>' +
         '<div class="small dim">소리는 쇼츠 기준 음량(-14 LUFS)으로 맞추고, 자막(.srt)과 편집용 타임라인(.xml)도 같이 저장합니다.</div>' +
@@ -858,7 +876,10 @@
       busy($("#x-go"), async function () {
         await api("POST", "/api/projects/" + P.project.id + "/render", {
           shorts: $("#x-shorts").checked, highlight: $("#x-hl").checked,
-          subtitles_short: $("#x-sub").checked, subtitles_highlight: $("#x-hsub").checked
+          subtitles_short: $("#x-sub").checked, subtitles_highlight: $("#x-hsub").checked,
+          short_style: $("#x-style").value, short_layout: $("#x-layout").value,
+          short_title_bar: $("#x-title").checked, short_hook: $("#x-hook").checked,
+          short_jumpcut: $("#x-jump").checked
         });
         toast("대기열에 넣었습니다.");
         await loadProject(P.project.id, false);

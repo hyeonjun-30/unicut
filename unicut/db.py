@@ -280,10 +280,11 @@ def replace_candidates(pid: int, items: list[dict]) -> None:
         c.execute("delete from candidates where project_id=?", (pid,))
         for it in items:
             c.execute(
-                "insert into candidates (project_id, kind, rank, start, end, peak, score, reasons, text, picked, crop_x)"
-                " values (?,?,?,?,?,?,?,?,?,?,?)",
+                "insert into candidates (project_id, kind, rank, start, end, peak, score, reasons, text, picked, crop_x, title)"
+                " values (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (pid, it["kind"], it["rank"], it["start"], it["end"], it["peak"], it["score"],
-                 json.dumps(it["reasons"], ensure_ascii=False), it["text"], it.get("picked", 0), it.get("crop_x", 0.5)))
+                 json.dumps(it["reasons"], ensure_ascii=False), it["text"], it.get("picked", 0), it.get("crop_x", 0.5),
+                 it.get("title", "")))
 
 
 def candidates(pid: int, kind: str | None = None) -> list[dict]:

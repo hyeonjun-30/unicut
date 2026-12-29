@@ -371,5 +371,58 @@ if xml_outs:
     xroot = ET.parse(xml_outs[0]["path"]).getroot()
     check("XMEML v5 유효성 및 clipitem 포함", xroot.tag == "xmeml" and len(xroot.findall(".//clipitem")) >= 2, xroot.tag)
 
+# ---------- 4단계(v0.5.0): 코이티비·깜비·야방 숏폼 연출 (4종 ASS · 3종 레이아웃 · 제목 띠 · 1.5초 훅 · 점프컷) ----------
+from unicut import render  # noqa: E402
+
+c_sample = db.candidates(pid, "short")[0]
+check("후보에 자동 제목 초안이 채워짐", bool((c_sample.get("title") or "").strip()), c_sample.get("title"))
+
+# 4종 스타일 ASS 생성 및 태그 확인
+rich_demo = captions.relative_rich(
+    [{"start": 10.0, "end": 12.0, "text": "와 대박 100만원!", "words": [
+        {"start": 10.0, "end": 10.5, "word": "와"},
+        {"start": 10.5, "end": 11.2, "word": "대박"},
+        {"start": 11.2, "end": 12.0, "word": "100만원!"},
+    ]}], 10.0,
+)
+for st_name in ("variety", "pop", "vlog", "clean"):
+    ap = TMP / f"test_{st_name}.ass"
+    render.write_ass(ap, rich_demo, vertical=True, style=st_name, title="베트남 현지 대박 순간", total_dur=15.0, hook_dur=1.5)
+    atxt = ap.read_text(encoding="utf-8")
+    check(f"ASS 스타일({st_name}) 제목 띠·훅 태그 생성", "TopTitle" in atxt and "잠시 후 하이라이트" in atxt)
+check("예능(variety) ASS 에 실시간 단어 강조 태그 포함", r"\fscx110" in (TMP / "test_variety.ass").read_text(encoding="utf-8"))
+
+# 실제 ffmpeg 렌더링: split(2분할) + pop 자막 + 상단 제목 띠 + 맨 앞 1.5초 훅
+short_split = TMP / "short_split_hook.mp4"
+c_test = {"id": 991, "kind": "short", "start": 55.0, "end": 67.0, "peak": 62.0, "crop_x": 0.3, "title": "실제 테스트 제목"}
+lines_test = [{"start": 56.0, "end": 59.0, "text": "진짜 대박이다!"}]
+render.render_short(
+    str(video), c_test, lines_test, 1280, 720, short_split, TMP, prof, True,
+    lambda _f: None, lambda: False,
+    style="pop", layout="split", title_bar=True, hook=True, jumpcut=False,
+)
+si = probe(short_split)
+check("2분할(split)+훅 쇼츠 실제 렌더링 1080x1920", (si["width"], si["height"]) == (1080, 1920), si)
+check("맨 앞 1.5초 훅 적용 시 길이 증가 (12초→약 13.5초)", si["duration"] >= 13.0, si["duration"])
+srt_hook = short_split.with_suffix(".srt").read_text(encoding="utf-8-sig")
+check("훅 적용 시 SRT 자막 시각도 1.5초 밀림", "00:00:02,500" in srt_hook, srt_hook)
+
+# 무음 점프컷: 유지 구간 압축 및 자막 재매핑 + 실제 렌더링
+fake_vad = [{"start": 56.0, "end": 59.5}, {"start": 64.0, "end": 66.5}]
+keeps = render.compute_jump_keeps(fake_vad, 55.0, 67.0)
+check("무음 점프컷: 긴 정적 압축해 2개 구간 유지", len(keeps) == 2 and sum(e - s for s, e in keeps) < 9.5, keeps)
+remapped = captions.remap_rich([{"start": 9.5, "end": 11.0, "text": "뒷부분 말", "words": []}], keeps)
+check("무음 점프컷: 뒷부분 자막 시각이 앞쪽으로 재매핑", remapped and remapped[0]["start"] < 6.0, remapped)
+
+short_jump = TMP / "short_jump_vlog.mp4"
+render.render_short(
+    str(video), c_test, lines_test, 1280, 720, short_jump, TMP, prof, True,
+    lambda _f: None, lambda: False,
+    style="vlog", layout="crop", title_bar=True, hook=False, jumpcut=True, vad_spans=fake_vad,
+)
+ji = probe(short_jump)
+check("점프컷+브이로그(vlog)+crop 실제 렌더링 및 길이 단축",
+      (ji["width"], ji["height"]) == (1080, 1920) and ji["duration"] < 9.5, ji)
+
 print(f"\n실패 {len(fails)}건", fails)
 sys.exit(1 if fails else 0)
