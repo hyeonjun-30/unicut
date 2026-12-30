@@ -24,12 +24,15 @@
 - **채팅·후원 연동 & 지연 자동 보정**: 채팅 기록과 후원 정산 CSV를 함께 넣으면 시청자 반응 지연 시간을 자동으로 계산해 진짜 터진 장면을 찾습니다.
 - **MMR 다양성 & 완전 자동 개인화 학습**: 비슷한 장면만 몰리지 않게 골고루 선별하며, `넣기/빼기`와 구간 조절이 쌓일수록 내 취향(가중치·컷 호흡·소리 분위기)을 자동으로 학습합니다.
 
-#### 2. 유튜브·예능·브이로그 스타일 쇼츠 연출
+#### 2. 올인원 간편 편집 · 쇼츠 연출 스튜디오
+- **4트랙 간편 타임라인 편집**: 후보 구간 안 **중간 자르기(Cut)**, **배속(1.0x~1.5x)**, **타임라인 원하는 위치에 효과음 꽂기**
+- **100% 상업용 무료 에셋 허브**: **무료 한글 폰트 5종(SIL OFL)** · **무료 효과음 10종(CC0)** · **무료 내장 BGM 4종(CC0 · 오토 덕킹)** 미리듣기 및 1클릭 적용
 - **실시간 단어 강조 자막 4프리셋**: `예능(실시간 단어 팝업)` · `도파민 팝(호르모지 스타일)` · `감성 브이로그` · `심플`
 - **가로→세로 레이아웃 3종**: `흐린 배경 + 가로 풀화면` · `꽉 찬 세로(얼굴 자동 추적)` · `위 얼굴 줌 + 아래 전체(2분할)`
+- **스타일 프리셋 공유 (`.unicut-preset.json`)**: 추천 기본 프리셋 4종 원클릭 적용 + 내 편집 스타일 저장 및 JSON 파일 공유
 - **상단 후킹 제목 띠 & AI 제목 추천**: 자동 제목 생성 및 로컬 **Ollama LLM** 연동 시 기승전결 기반 제목 3개 추천 (Ollama 미설치 시에도 기본 추천 동작)
 - **편집 연출 옵션**: 맨 앞 **1.5초 하이라이트 훅**, Silero VAD **무음 자동 점프컷**, **피크 팝 줌인**, **괄호 추임새 자막**, **현지 감성 색보정(웜톤/야방)**
-- **사운드 연출**: 유튜브 표준 음량(**-14 LUFS**) 자동 맞춤, 내장 무료 팝 효과음, **무료 BGM 오토 덕킹**(말할 때만 BGM 볼륨 자동 감소)
+- **사운드 연출**: 유튜브 표준 음량(**-14 LUFS**) 자동 맞춤, **무료 BGM 오토 덕킹**(말할 때만 BGM 볼륨 자동 감소)
 
 #### 3. 편집자 · 스트리머 워크플로우
 - **Premiere Pro / DaVinci Resolve XML 내보내기**: 재인코딩 없이 0.1초 만에 원본 연결 + 컷 구간 + 마커가 포함된 타임라인 XML 저장
@@ -59,12 +62,15 @@
 - **Chat & Donation Sync with Auto Lag Alignment**: Aligns viewer chat spikes and donation logs using cross-correlation to pinpoint the exact trigger moment.
 - **MMR Diversity & Automatic Personalization**: Uses Maximal Marginal Relevance for diverse clip selection and automatically learns your preferences (signal weights, cut pacing, and audio taste embeddings) from your pick/skip and trim history.
 
-#### 2. Viral Shorts & Vlog Styling Engine
+#### 2. All-in-One Editing & Viral Shorts Studio
+- **Simple 4-Track Timeline Editing**: Mid-clip **Cut**, **Speed (1.0x–1.5x)**, and **1-Click Timeline SFX Placement**
+- **100% Royalty-Free Asset Hub**: **5 Korean Fonts (SIL OFL)** · **10 Built-in SFX (CC0)** · **4 Built-in BGM Loops (CC0 with auto-ducking)** with instant preview
 - **4 Word-Level Highlight Caption Presets**: `Variety` (real-time word pop & keyword colors) · `Pop` (Hormozi-style bounce) · `Vlog` (clean dark box) · `Clean`
 - **3 Horizontal-to-Vertical Layouts**: `Blurred Background + Full Frame` · `Full Vertical (Face Auto-Track)` · `Top Face Zoom + Bottom Full (Split)`
+- **Shareable Style Presets (`.unicut-preset.json`)**: 4 built-in presets plus custom save, export, and import
 - **Top Hook Title Banner & Local LLM Suggestions**: Auto-generates hook titles, with optional local **Ollama** integration for story-aware title suggestions.
 - **Dynamic Editing Effects**: Auto **1.5s highlight hook intro**, Silero VAD **silence jump-cuts**, **peak pop zoom-in**, variety callout captions, and **color grading presets** (Warm / Night).
-- **Audio Mastering**: Automatic **-14 LUFS** loudness normalization, built-in royalty-free pop SFX, and **BGM auto-ducking** (`sidechaincompress`) that lowers music whenever someone speaks.
+- **Audio Mastering**: Automatic **-14 LUFS** loudness normalization and **BGM auto-ducking** (`sidechaincompress`) that lowers music whenever someone speaks.
 
 #### 3. Streamer & Editor Workflow
 - **Premiere Pro / DaVinci Resolve XML Export**: Instant FCP7 XMEML v5 export linking original footage with cuts and annotated markers.
@@ -92,8 +98,10 @@ unicut/
   llm.py         선택형 로컬 Ollama LLM 제목·기승전결 추천
   transcribe.py  faster-whisper 로컬 음성 인식 (한국어 / 다국어 혼용)
   captions.py    단어 타임스탬프 자막 · 교정 사전 · 자동 제목 · SRT
-  render.py      쇼츠(4종 자막·3종 레이아웃·훅·점프컷·색보정·덕킹) · 하이라이트
-  sfx.py         저작권 무료 내장 효과음 합성기
+  render.py      쇼츠(4종 자막·3종 레이아웃·중간 자르기·배속·다중 SFX·BGM 덕킹) · 하이라이트
+  assets.py      무료 한글 폰트(SIL OFL) · SFX · BGM 에셋 허브
+  presets.py     편집 스타일 프리셋 저장 · JSON 공유
+  sfx.py         저작권 무료 내장 효과음(10종) · BGM(4종) 합성기
   export_xml.py  Premiere Pro / DaVinci Resolve XMEML v5 내보내기
   fetcher.py     Kick / SOOP 다시보기 다운로드 (yt-dlp)
   importers.py   채팅 · 후원 기록(CSV/JSON) 파서

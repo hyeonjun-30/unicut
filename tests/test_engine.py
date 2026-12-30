@@ -455,5 +455,43 @@ check("방송 언어 옵션: auto(외국어 혼용)는 language=None, ko는 'ko'
 sug = llm.suggest_titles_and_story(c_sample, lines_test)
 check("로컬 LLM(또는 폴백) 제목 3개 추천", len(sug["titles"]) >= 2 and sug["source"] in ("ollama", "rule"), sug)
 
+# ---------- 6단계(v0.7.0): 올인원 플랫폼 — 무료 에셋(폰트·SFX 10종·BGM 4종)·프리셋·중간 자르기·배속·다중 SFX ----------
+from unicut import assets, presets  # noqa: E402
+
+cat = assets.catalog()
+check("무료 에셋 허브: 폰트 5종 · SFX 10종 · BGM 4종",
+      len(cat["fonts"]) == 5 and len(cat["sfx"]) == 10 and len(cat["bgm"]) == 4,
+      (len(cat["fonts"]), len(cat["sfx"]), len(cat["bgm"])))
+
+sfx_ok = all(sfx.ensure_sfx(x["id"]).is_file() for x in sfx.SFX_CATALOG)
+bgm_ok = all(sfx.ensure_bgm(x["id"]).is_file() for x in sfx.BGM_CATALOG)
+check("무료 내장 효과음 10종 전부 WAV 합성 성공", sfx_ok)
+check("무료 내장 BGM 4종 전부 WAV 합성 성공", bgm_ok)
+
+p_saved = presets.save_custom("내 테스트 프리셋", {"short_style": "pop", "short_font": "jua"})
+check("스타일 프리셋 저장 및 조회", any(x["id"] == p_saved["id"] for x in presets.list_all()))
+presets.delete_custom(p_saved["id"])
+check("스타일 프리셋 삭제", not any(x["id"] == p_saved["id"] for x in presets.list_all()))
+
+# 중간 자르기(cuts) + 1.25x 배속 + 타임라인 다중 SFX + 내장 무료 BGM 오토 덕킹 풀 렌더링
+c_edit = {
+    "id": 992, "kind": "short", "start": 55.0, "end": 67.0, "peak": 62.0, "crop_x": 0.5, "title": "스튜디오 테스트",
+    "edit_ops": {
+        "cuts": [[58.0, 61.0]],  # 12초 중 3초 중간 삭제 → 9초
+        "speed": 1.25,           # 9초 / 1.25 = 약 7.2초
+        "sfx": [{"t": 56.5, "id": "boing", "vol": 0.5}, {"t": 63.0, "id": "boom", "vol": 0.5}],
+    },
+}
+short_studio = TMP / "short_studio_v07.mp4"
+render.render_short(
+    str(video), c_edit, lines_test, 1280, 720, short_studio, TMP, prof, True,
+    lambda _f: None, lambda: False,
+    style="variety", layout="blur", title_bar=True, hook=False, jumpcut=False,
+    color_look="night", peak_zoom=False, callout_on=True, use_sfx=False, bgm_id="lofi_warm", font_id="system",
+)
+sti = probe(short_studio)
+check("중간 자르기(3초)+1.25배속+다중SFX+내장BGM 렌더링 (1080x1920, 약 7.2초)",
+      (sti["width"], sti["height"]) == (1080, 1920) and 6.5 <= sti["duration"] <= 8.0, sti)
+
 print(f"\n실패 {len(fails)}건", fails)
 sys.exit(1 if fails else 0)

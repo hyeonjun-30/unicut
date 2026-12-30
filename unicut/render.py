@@ -17,10 +17,11 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 from pathlib import Path
 from typing import Callable
 
-from . import sfx
+from . import assets, sfx
 from .captions import (
     auto_title,
     is_power_word,
@@ -287,6 +288,67 @@ def compute_jump_keeps(
     return [(round(x[0], 2), round(x[1], 2)) for x in raw]
 
 
+def subtract_cuts(keeps: list[tuple[float, float]], cuts: list | None, a: float) -> list[tuple[float, float]]:
+    """유지 구간(keeps, 상대 초)에서 사용자가 중간에 잘라낸 구간(cuts, 원본 초)을 뺍니다."""
+    if not cuts or not keeps:
+        return keeps
+    rel_cuts: list[tuple[float, float]] = []
+    for item in cuts:
+        try:
+            cs, ce = float(item[0]) - a, float(item[1]) - a
+        except (TypeError, ValueError, IndexError):
+            continue
+        if ce - cs >= 0.2:
+            rel_cuts.append((cs, ce))
+    if not rel_cuts:
+        return keeps
+    pieces = list(keeps)
+    for cs, ce in rel_cuts:
+        nxt: list[tuple[float, float]] = []
+        for ks, ke in pieces:
+            if ce <= ks or cs >= ke:
+                nxt.append((ks, ke))
+                continue
+            if ks < cs:
+                nxt.append((ks, cs))
+            if ce < ke:
+                nxt.append((ce, ke))
+        pieces = nxt
+    pieces = [(round(s, 2), round(e, 2)) for s, e in pieces if e - s >= 0.25]
+    if not pieces or sum(e - s for s, e in pieces) < 1.0:
+        return keeps
+    return pieces
+
+
+def _scale_rich(lines: list[dict], speed: float) -> list[dict]:
+    if abs(speed - 1.0) < 0.02:
+        return lines
+    out = []
+    for ln in lines:
+        ws = [
+            {"start": round(w["start"] / speed, 2), "end": round(w["end"] / speed, 2), "word": w["word"]}
+            for w in (ln.get("words") or [])
+        ]
+        out.append({
+            "start": round(ln["start"] / speed, 2),
+            "end": round(ln["end"] / speed, 2),
+            "text": ln["text"],
+            "words": ws,
+        })
+    return out
+
+
+def _map_t(t: float, keeps: list[tuple[float, float]]) -> float:
+    acc = 0.0
+    for ks, ke in keeps:
+        if t <= ks:
+            return acc
+        if t <= ke:
+            return acc + (t - ks)
+        acc += ke - ks
+    return acc
+
+
 def safe_name(s: str) -> str:
     s = re.sub(r'[\\/:*?"<>|]+', " ", s).strip()
     return re.sub(r"\s+", " ", s)[:60] or "unicut"
@@ -321,6 +383,8 @@ def render_short(
     callout_on: bool = True,
     use_sfx: bool = False,
     bgm_path: str = "",
+    font_id: str = "system",
+    bgm_id: str = "",
 ) -> None:
     if style not in SHORT_STYLES:
         style = "variety"
@@ -334,21 +398,18 @@ def render_short(
     rich = relative_rich(lines, a)
     peak_rel = max(0.0, min(dur, float(cand.get("peak", a + dur * 0.5)) - a))
 
-    # 1) 무음 자동 점프컷 계산
+    edit_ops = cand.get("edit_ops") if isinstance(cand.get("edit_ops"), dict) else {}
+    user_cuts = edit_ops.get("cuts") or []
+    speed = max(0.75, min(2.0, float(edit_ops.get("speed") or 1.0)))
+    user_sfx = edit_ops.get("sfx") or []
+
+    # 1) 무음 자동 점프컷 + 사용자가 중간에 잘라낸 구간(cuts) 제외
     keeps = compute_jump_keeps(vad_spans, a, b) if jumpcut else [(0.0, dur)]
-    peak_out = peak_rel
-    if len(keeps) > 1 or (keeps[0][0] > 0.05 or keeps[0][1] < dur - 0.05):
+    keeps = subtract_cuts(keeps, user_cuts, a)
+    trimmed = len(keeps) > 1 or (keeps[0][0] > 0.05 or keeps[0][1] < dur - 0.05)
+    peak_out = _map_t(peak_rel, keeps) if trimmed else peak_rel
+    if trimmed:
         rich = remap_rich(rich, keeps)
-        # 피크 시각도 점프컷 타임라인으로 매핑
-        acc = 0.0
-        for ks, ke in keeps:
-            if peak_rel <= ks:
-                break
-            if peak_rel <= ke:
-                acc += peak_rel - ks
-                break
-            acc += ke - ks
-        peak_out = acc
 
     # 2) 맨 앞 1.5초 하이라이트 훅 계산
     segs: list[tuple[float, float]] = []
@@ -363,7 +424,26 @@ def render_short(
             peak_out += hook_dur
     segs.extend(keeps)
 
-    final_dur = sum(e - s for s, e in segs)
+    raw_total_dur = sum(e - s for s, e in segs)
+    # 배속 적용 시 타임라인 시각 일괄 보정
+    if abs(speed - 1.0) >= 0.02:
+        rich = _scale_rich(rich, speed)
+        hook_dur = round(hook_dur / speed, 2)
+        peak_out = peak_out / speed
+    final_dur = max(0.8, raw_total_dur / speed)
+
+    # 무료 한글 폰트 준비 (작업 폴더로 복사 후 fontsdir=. 사용 → 윈도우 경로 콜론 오류 방지)
+    font_family, font_file = assets.ensure_font(font_id)
+    use_fontsdir = False
+    if font_file is not None and font_file.is_file():
+        try:
+            dst_font = work / font_file.name
+            if not dst_font.exists():
+                shutil.copy2(font_file, dst_font)
+            use_fontsdir = True
+        except OSError:
+            font_family = FONT
+
     title_txt = auto_title(cand, lines) if title_bar else ""
     callout = None
     if callout_on and final_dur >= 5.0 and style in ("variety", "pop"):
@@ -381,6 +461,7 @@ def render_short(
             ass,
             rich if subtitles else [],
             vertical=True,
+            font=font_family,
             style=style,
             title=title_txt,
             total_dur=final_dur,
@@ -389,25 +470,53 @@ def render_short(
         )
         ass_name = ass.name
 
-    # 4) 추가 입력 (내장 무료 팝 효과음, 사용자 BGM 파일)
+    # 4) 추가 입력 (타임라인 효과음 최대 10개 + 자동 팝 효과음 + 무료 내장/외부 BGM)
     inputs_args = ["-ss", f"{a:.2f}", "-t", f"{dur:.2f}", "-i", str(Path(src).resolve())]
     next_idx = 1
-    sfx_idx = None
-    bgm_idx = None
+    sfx_tracks: list[tuple[int, int, float]] = []  # (input_idx, delay_ms, volume)
+
     if use_sfx:
         try:
             sfx_file = sfx.ensure_pop_sfx()
+            hit_t = hook_dur if hook_dur > 0.2 else max(0.2, peak_out - 0.3)
+            ms = int(round(max(0.0, min(final_dur - 0.2, hit_t)) * 1000))
             inputs_args += ["-i", str(sfx_file.resolve())]
-            sfx_idx = next_idx
+            sfx_tracks.append((next_idx, ms, 0.35))
             next_idx += 1
         except Exception:
-            sfx_idx = None
+            pass
+
+    for ev in user_sfx[:10]:
+        try:
+            sid = str(ev.get("id") or "pop")
+            t_orig = float(ev.get("t", a))
+            vol = max(0.1, min(1.0, float(ev.get("vol", 0.45))))
+            t_rel = max(0.0, min(dur, t_orig - a))
+            t_mapped = (_map_t(t_rel, keeps) if trimmed else t_rel) + (hook_dur * speed)
+            t_final = t_mapped / speed
+            if 0.0 <= t_final <= final_dur - 0.1:
+                sf = sfx.ensure_sfx(sid)
+                inputs_args += ["-i", str(sf.resolve())]
+                sfx_tracks.append((next_idx, int(round(t_final * 1000)), vol))
+                next_idx += 1
+        except Exception:
+            continue
+
+    bgm_idx = None
+    resolved_bgm: Path | None = None
     if bgm_path and Path(bgm_path).is_file():
-        inputs_args += ["-stream_loop", "-1", "-i", str(Path(bgm_path).resolve())]
+        resolved_bgm = Path(bgm_path)
+    elif bgm_id:
+        try:
+            resolved_bgm = sfx.ensure_bgm(bgm_id)
+        except Exception:
+            resolved_bgm = None
+    if resolved_bgm is not None:
+        inputs_args += ["-stream_loop", "-1", "-i", str(resolved_bgm.resolve())]
         bgm_idx = next_idx
         next_idx += 1
 
-    # 5) filter_complex 조립 (세그먼트 → 3종 세로 레이아웃 → 색보정 → 피크 팝 줌인 → ASS → 페이드)
+    # 5) filter_complex 조립 (세그먼트 → 배속 → 3종 세로 레이아웃 → 색보정 → 피크 팝 줌인 → ASS → 페이드)
     fc_parts: list[str] = []
     if len(segs) == 1 and segs[0][0] <= 0.01 and abs(segs[0][1] - dur) <= 0.05:
         v_in, a_in = "0:v", "0:a"
@@ -420,16 +529,19 @@ def render_short(
         fc_parts.append(f"{''.join(cat_inputs)}concat=n={len(segs)}:v=1:a=1[vseg][aseg]")
         v_in, a_in = "vseg", "aseg"
 
+    if abs(speed - 1.0) >= 0.02:
+        fc_parts.append(f"[{v_in}]setpts=PTS/{speed:.4f}[vspd]")
+        fc_parts.append(f"[{a_in}]atempo={speed:.4f}[aspd]")
+        v_in, a_in = "vspd", "aspd"
+
     fc_parts.append(vertical_layout_graph(v_in, "vlay", src_w, src_h, float(cand.get("crop_x", 0.5)), layout))
     cur_v = "vlay"
 
-    # 현지 감성 색보정 (warm / night)
     look_f = COLOR_LOOKS.get(color_look, "")
     if look_f:
         fc_parts.append(f"[{cur_v}]{look_f}[vcol]")
         cur_v = "vcol"
 
-    # 피크 순간 임팩트 팝 줌인 (오버레이 방식 — 해상도 불변, 100% 안정)
     if peak_zoom and final_dur >= 4.0:
         zs = max(hook_dur + 0.2, peak_out - 0.7)
         ze = min(final_dur - 0.3, zs + 1.6)
@@ -441,11 +553,14 @@ def render_short(
             )
             cur_v = "vzoomed"
 
-    post_v = f"ass={ass_name}," if ass_name else ""
-    post_v += f"fade=t=in:st=0:d=0.25,fade=t=out:st={max(0.0, final_dur - 0.35):.2f}:d=0.35"
+    if ass_name:
+        ass_f = f"ass={ass_name}:fontsdir=." if use_fontsdir else f"ass={ass_name}"
+        post_v = f"{ass_f},fade=t=in:st=0:d=0.25,fade=t=out:st={max(0.0, final_dur - 0.35):.2f}:d=0.35"
+    else:
+        post_v = f"fade=t=in:st=0:d=0.25,fade=t=out:st={max(0.0, final_dur - 0.35):.2f}:d=0.35"
     fc_parts.append(f"[{cur_v}]{post_v}[vout]")
 
-    # 6) 오디오 체인 (-14 LUFS → 선택적 BGM 오토 덕킹 → 선택적 피크 팝 효과음 → 페이드)
+    # 6) 오디오 체인 (-14 LUFS → 선택적 BGM 오토 덕킹 → 타임라인 다중 효과음 → 페이드)
     fc_parts.append(f"[{a_in}]aresample=48000,aformat=channel_layouts=stereo,{LOUDNORM}[amain]")
     cur_a = "amain"
     if bgm_idx is not None:
@@ -457,11 +572,13 @@ def render_short(
         fc_parts.append("[bgm0][am_sc]sidechaincompress=threshold=0.04:ratio=6:attack=30:release=350[bgm_duck]")
         fc_parts.append("[am_out][bgm_duck]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[abgm]")
         cur_a = "abgm"
-    if sfx_idx is not None:
-        hit_t = hook_dur if hook_dur > 0.2 else max(0.2, peak_out - 0.3)
-        ms = int(round(max(0.0, min(final_dur - 0.2, hit_t)) * 1000))
-        fc_parts.append(f"[{sfx_idx}:a]aresample=48000,aformat=channel_layouts=stereo,volume=0.35,adelay={ms}|{ms}[sfx0]")
-        fc_parts.append(f"[{cur_a}][sfx0]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[asfx]")
+    if sfx_tracks:
+        mix_labels = [f"[{cur_a}]"]
+        for k, (in_idx, ms, vol) in enumerate(sfx_tracks):
+            lbl = f"sfx{k}"
+            fc_parts.append(f"[{in_idx}:a]aresample=48000,aformat=channel_layouts=stereo,volume={vol:.2f},adelay={ms}|{ms}[{lbl}]")
+            mix_labels.append(f"[{lbl}]")
+        fc_parts.append(f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=first:dropout_transition=0:normalize=0[asfx]")
         cur_a = "asfx"
     fc_parts.append(f"[{cur_a}]afade=t=in:st=0:d=0.25,afade=t=out:st={max(0.0, final_dur - 0.35):.2f}:d=0.35[aout]")
 

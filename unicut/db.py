@@ -118,6 +118,9 @@ def init() -> None:
         cols = {r["name"] for r in c.execute("pragma table_info(candidates)").fetchall()}
         if "captions" not in cols:
             c.execute("alter table candidates add column captions text")
+        # 0.6 → 0.7: 후보별 간편 타임라인 편집 기록 (중간 자르기 cuts · 배속 speed · 효과음 sfx)
+        if "edit_ops" not in cols:
+            c.execute("alter table candidates add column edit_ops text")
         # 0.2 → 0.3: 주소로 받은 영상이면 그 주소
         pcols = {r["name"] for r in c.execute("pragma table_info(projects)").fetchall()}
         if "source_url" not in pcols:
@@ -131,7 +134,7 @@ def row(r: sqlite3.Row | None) -> dict | None:
     if r is None:
         return None
     d = dict(r)
-    for k in ("reasons", "done_stages", "payload", "error", "captions"):
+    for k in ("reasons", "done_stages", "payload", "error", "captions", "edit_ops"):
         if k in d and isinstance(d[k], str):
             try:
                 d[k] = json.loads(d[k])
@@ -296,8 +299,10 @@ def candidates(pid: int, kind: str | None = None) -> list[dict]:
 
 
 def update_candidate(cid: int, **kw) -> dict | None:
-    allowed = {"start", "end", "picked", "crop_x", "title"}
+    allowed = {"start", "end", "picked", "crop_x", "title", "edit_ops"}
     kw = {k: v for k, v in kw.items() if k in allowed}
+    if "edit_ops" in kw and not isinstance(kw["edit_ops"], str) and kw["edit_ops"] is not None:
+        kw["edit_ops"] = json.dumps(kw["edit_ops"], ensure_ascii=False)
     if kw:
         keys = ", ".join(f"{k}=?" for k in kw)
         with tx() as c:

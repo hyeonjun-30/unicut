@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 
 import time
 
-from . import analyze, captions, db, export_xml, fetcher, hardware, learner, llm, watcher, worker
+from . import analyze, assets, captions, db, export_xml, fetcher, hardware, learner, llm, presets, sfx, watcher, worker
 from .aspects import UnicutError, log, safe_api
 from .paths import DOWNLOAD_DIR, OUTPUT_DIR, WEB_DIR, WORK_DIR
 
@@ -259,6 +259,8 @@ def export(pid: int, body: dict | None = None):
         "short_callout": bool(body.get("short_callout", True)),
         "short_sfx": bool(body.get("short_sfx", False)),
         "short_bgm": bgm or "",
+        "short_font": str(body.get("short_font") or "system"),
+        "short_bgm_id": str(body.get("short_bgm_id") or ""),
     })
     return ok(job_id=jid)
 
@@ -412,6 +414,52 @@ def learning_prefs(body: dict):
 @safe_api
 def learning_reset():
     return ok(learning=learner.reset(analyze.WEIGHTS))
+
+
+# ---------- 무료 에셋 허브 (폰트 · 효과음 · BGM) · 프리셋 ----------
+@app.get("/api/assets")
+@safe_api
+def get_assets():
+    return ok(**assets.catalog())
+
+
+@app.post("/api/assets/font/{fid}")
+@safe_api
+def download_font(fid: str):
+    fam, fp = assets.ensure_font(fid, auto_download=True)
+    return ok(family=fam, installed=fp is not None or fid == "system", **assets.catalog())
+
+
+@app.get("/api/assets/sfx/{sid}")
+def preview_sfx(sid: str):
+    return FileResponse(sfx.ensure_sfx(sid), media_type="audio/wav")
+
+
+@app.get("/api/assets/bgm/{bid}")
+def preview_bgm(bid: str):
+    return FileResponse(sfx.ensure_bgm(bid), media_type="audio/wav")
+
+
+@app.get("/api/presets")
+@safe_api
+def get_presets():
+    return ok(presets=presets.list_all())
+
+
+@app.post("/api/presets")
+@safe_api
+def save_preset(body: dict):
+    try:
+        item = presets.save_custom(body.get("name", ""), body.get("options") or {})
+    except ValueError as e:
+        raise UnicutError(str(e))
+    return ok(preset=item, presets=presets.list_all())
+
+
+@app.delete("/api/presets/{pid}")
+@safe_api
+def delete_preset(pid: str):
+    return ok(presets=presets.delete_custom(pid))
 
 
 # ---------- 대기열 ----------

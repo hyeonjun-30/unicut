@@ -266,6 +266,10 @@
 
   /* ---------- 프로젝트 ---------- */
   var P = null;          // 지금 보는 프로젝트 데이터
+  var ASSETS = { fonts: [], sfx: [], bgm: [] };
+  var PRESETS = [];
+  var cutMark = null;    // 중간 자르기 시작점 임시 표시
+  var previewAudio = null;
   var tab = "short";
   var selected = null;   // 고른 후보 id
   var lastJobKey = "";
@@ -280,6 +284,14 @@
     lastJobKey = "";
     lines = [];
     await loadProject(id, true);
+    try {
+      var a = await api("GET", "/api/assets");
+      ASSETS = { fonts: a.fonts || [], sfx: a.sfx || [], bgm: a.bgm || [] };
+      var pr = await api("GET", "/api/presets");
+      PRESETS = pr.presets || [];
+      fillAssetSelects();
+      drawCands();
+    } catch (e) { /* 오프라인/초기화 중 무시 */ }
     poll(function () { return loadProject(id, false); }, 1500);
   }
 
@@ -479,6 +491,15 @@
         if (k === "bgm_warn" || k === "face_crop") return "";
         return "<div>" + esc(P.labels[k] || k) + '<i><b style="width:' + pct(c.reasons[k]) + ";background:" + (SIG_HEX[k] || "#9aa0a6") + '"></b></i></div>';
       }).join("");
+      var ops = (c.edit_ops && typeof c.edit_ops === "object") ? c.edit_ops : {};
+      var cuts = ops.cuts || [], sfxList = ops.sfx || [], spd = Number(ops.speed || 1);
+      var sfxOpts = (ASSETS.sfx || []).map(function (x) { return '<option value="' + esc(x.id) + '">' + esc(x.name) + "</option>"; }).join("") || '<option value="pop">팝</option>';
+      var cutChips = cuts.map(function (ct, i) {
+        return '<button type="button" class="btn sm ghost" data-act="del-cut" data-idx="' + i + '" title="눌러서 복구">✕ ' + clockMs(ct[0]) + "–" + clockMs(ct[1]) + "</button>";
+      }).join("");
+      var sfxChips = sfxList.map(function (sx, i) {
+        return '<button type="button" class="btn sm ghost" data-act="del-sfx" data-idx="' + i + '" title="눌러서 제거">✕ ' + esc(sx.id) + "@" + clockMs(sx.t) + "</button>";
+      }).join("");
       var edit = sel ? (
         '<div class="cand-edit">' +
           '<button class="btn sm" data-act="play">▶ 처음부터</button>' +
@@ -489,6 +510,22 @@
           '<button class="btn sm ghost" data-act="e-">끝 −1초</button><button class="btn sm ghost" data-act="e+">+1초</button>' +
           (c.kind === "short" && !vertical() ? '<span class="sep"></span><label class="small muted">자를 위치 <input type="range" min="0" max="1" step="0.01" value="' + c.crop_x + '" data-act="crop"></label>' : "") +
           (c.kind === "short" ? '<div class="pathrow mt-s" style="width:100%"><input class="input" data-act="title" value="' + esc(c.title || "") + '" placeholder="상단 제목 띠 (비우면 자동 추천)"><button class="btn sm" type="button" data-act="aititle">AI 제목 추천</button></div><div class="inline mt-s" id="ait-' + c.id + '"></div>' : "") +
+          '<div class="inline mt-s" style="width:100%;flex-wrap:wrap">' +
+            '<label class="small muted">배속 <select class="input" style="width:auto;display:inline-block" data-act="speed">' +
+              '<option value="1"' + (spd === 1 ? " selected" : "") + '>1.0x</option>' +
+              '<option value="1.15"' + (spd === 1.15 ? " selected" : "") + '>1.15x</option>' +
+              '<option value="1.25"' + (spd === 1.25 ? " selected" : "") + '>1.25x</option>' +
+              '<option value="1.5"' + (spd === 1.5 ? " selected" : "") + '>1.5x</option></select></label>' +
+            '<button class="btn sm ghost" type="button" data-act="cut-in">' + (cutMark && cutMark.cid === c.id ? "자르기 시작 " + clockMs(cutMark.t) : "중간 자르기 시작") + "</button>" +
+            '<button class="btn sm ghost" type="button" data-act="cut-out">여기까지 빼기</button>' +
+          "</div>" +
+          (cutChips ? '<div class="inline mt-s" style="width:100%;flex-wrap:wrap"><span class="small dim">뺀 구간:</span>' + cutChips + "</div>" : "") +
+          '<div class="inline mt-s" style="width:100%;flex-wrap:wrap">' +
+            '<select class="input" style="width:auto;display:inline-block" id="sfx-sel-' + c.id + '">' + sfxOpts + "</select>" +
+            '<button class="btn sm ghost" type="button" data-act="sfx-play">▶ 미리듣기</button>' +
+            '<button class="btn sm" type="button" data-act="sfx-add">지금 위치에 효과음 꽂기</button>' +
+          "</div>" +
+          (sfxChips ? '<div class="inline mt-s" style="width:100%;flex-wrap:wrap"><span class="small dim">효과음:</span>' + sfxChips + "</div>" : "") +
         "</div>") : "";
       var aiTags = (c.reasons && c.reasons.face_crop ? '<span class="tag">얼굴 맞춤</span>' : "") +
         (c.reasons && c.reasons.laugh >= 0.35 ? '<span class="tag">웃음</span>' : "") +
@@ -511,7 +548,7 @@
       });
       $$("[data-act]", el).forEach(function (b) {
         var act = b.getAttribute("data-act");
-        var evName = (act === "crop" || act === "title") ? "input" : act === "pick" ? "change" : "click";
+        var evName = (act === "crop" || act === "title") ? "input" : (act === "pick" || act === "speed") ? "change" : "click";
         b.addEventListener(evName, function (ev) { ev.stopPropagation(); onAct(id, act, b); });
       });
     });
@@ -561,6 +598,62 @@
     if (act === "pick") { setPicked(c, el.checked); drawCands(); drawTimeline(); return; }
     if (act === "crop") { c.crop_x = Number(el.value); layout(); saveCand(c, { crop_x: c.crop_x }); return; }
     if (act === "title") { c.title = el.value.slice(0, 40); saveCand(c, { title: c.title }); return; }
+    if (act === "speed") {
+      c.edit_ops = Object.assign({ cuts: [], speed: 1, sfx: [] }, c.edit_ops || {}, { speed: Number(el.value) || 1 });
+      saveCand(c, { edit_ops: c.edit_ops });
+      toast("배속을 " + c.edit_ops.speed + "x 로 맞췄습니다.");
+      return;
+    }
+    if (act === "cut-in") {
+      cutMark = { cid: c.id, t: Math.max(c.start, Math.min(c.end, Math.round(now * 10) / 10)) };
+      drawCands();
+      toast("자르기 시작점(" + clockMs(cutMark.t) + ")을 찍었습니다. 끝 위치에서 '여기까지 빼기'를 누르세요.");
+      return;
+    }
+    if (act === "cut-out") {
+      if (!cutMark || cutMark.cid !== c.id) { toast("먼저 '중간 자르기 시작'을 눌러주세요.", true); return; }
+      var cs = Math.min(cutMark.t, now), ce = Math.max(cutMark.t, now);
+      if (ce - cs < 0.3) { toast("0.3초 이상 구간을 골라주세요.", true); return; }
+      c.edit_ops = Object.assign({ cuts: [], speed: 1, sfx: [] }, c.edit_ops || {});
+      c.edit_ops.cuts = (c.edit_ops.cuts || []).concat([[Math.round(cs * 10) / 10, Math.round(ce * 10) / 10]]);
+      cutMark = null;
+      saveCand(c, { edit_ops: c.edit_ops });
+      drawCands();
+      toast("중간 구간을 뺐습니다. 내보낼 때 자동으로 잘립니다.");
+      return;
+    }
+    if (act === "del-cut") {
+      var ci = Number(el.getAttribute("data-idx"));
+      c.edit_ops = Object.assign({ cuts: [], speed: 1, sfx: [] }, c.edit_ops || {});
+      c.edit_ops.cuts.splice(ci, 1);
+      saveCand(c, { edit_ops: c.edit_ops });
+      drawCands();
+      return;
+    }
+    if (act === "sfx-play") {
+      var sel = $("#sfx-sel-" + c.id);
+      playAudioUrl("/api/assets/sfx/" + encodeURIComponent(sel ? sel.value : "pop"));
+      return;
+    }
+    if (act === "sfx-add") {
+      var sel2 = $("#sfx-sel-" + c.id);
+      var sid = sel2 ? sel2.value : "pop";
+      var tAt = Math.max(c.start, Math.min(c.end, Math.round(now * 10) / 10));
+      c.edit_ops = Object.assign({ cuts: [], speed: 1, sfx: [] }, c.edit_ops || {});
+      c.edit_ops.sfx = (c.edit_ops.sfx || []).concat([{ t: tAt, id: sid, vol: 0.45 }]);
+      saveCand(c, { edit_ops: c.edit_ops });
+      drawCands();
+      toast(sid + " 효과음을 " + clockMs(tAt) + " 위치에 꽂았습니다.");
+      return;
+    }
+    if (act === "del-sfx") {
+      var si = Number(el.getAttribute("data-idx"));
+      c.edit_ops = Object.assign({ cuts: [], speed: 1, sfx: [] }, c.edit_ops || {});
+      c.edit_ops.sfx.splice(si, 1);
+      saveCand(c, { edit_ops: c.edit_ops });
+      drawCands();
+      return;
+    }
     if (act === "aititle") {
       busy(el, async function () {
         var r = await api("POST", "/api/candidates/" + c.id + "/ai-title", {});
@@ -655,6 +748,8 @@
       cap.classList.toggle("hidden", !sub);
       // 실제 영상의 자막 크기·위치와 같은 비율 (render.write_ass)
       cap.style.fontSize = (shortish ? fh * 92 / 1920 : fh * 58 / 1080) + "px";
+      var col = $("#x-color") ? $("#x-color").value : "none";
+      vid.style.filter = col === "warm" ? "contrast(1.06) saturate(1.18)" : col === "night" ? "brightness(1.08) contrast(1.09) saturate(1.16)" : "";
       cap.style.bottom = (shortish ? fh * 520 / 1920 : fh * 70 / 1080) + "px";
       cap.style.setProperty("--ow", (shortish ? fh * 7 / 1920 : fh * 4 / 1080) + "px");
       drawCaption();
@@ -858,11 +953,81 @@
     });
   }
 
+  function playAudioUrl(url) {
+    if (previewAudio) { previewAudio.pause(); previewAudio = null; }
+    previewAudio = new Audio(url);
+    previewAudio.play().catch(function () {});
+  }
+
+  function currentExportOptions() {
+    return {
+      short_style: $("#x-style") ? $("#x-style").value : "variety",
+      short_font: $("#x-font") ? $("#x-font").value : "system",
+      short_layout: $("#x-layout") ? $("#x-layout").value : "blur",
+      short_color: $("#x-color") ? $("#x-color").value : "warm",
+      short_title_bar: $("#x-title") ? $("#x-title").checked : true,
+      short_callout: $("#x-callout") ? $("#x-callout").checked : true,
+      short_zoom: $("#x-zoom") ? $("#x-zoom").checked : false,
+      short_sfx: $("#x-sfx") ? $("#x-sfx").checked : false,
+      short_hook: $("#x-hook") ? $("#x-hook").checked : false,
+      short_jumpcut: $("#x-jump") ? $("#x-jump").checked : false,
+      short_bgm_id: $("#x-bgmid") ? $("#x-bgmid").value : ""
+    };
+  }
+
+  function applyPresetOptions(opts) {
+    if (!opts) return;
+    if (opts.short_style && $("#x-style")) $("#x-style").value = opts.short_style;
+    if (opts.short_font && $("#x-font")) $("#x-font").value = opts.short_font;
+    if (opts.short_layout && $("#x-layout")) $("#x-layout").value = opts.short_layout;
+    if (opts.short_color && $("#x-color")) $("#x-color").value = opts.short_color;
+    if ($("#x-title") && opts.short_title_bar != null) $("#x-title").checked = !!opts.short_title_bar;
+    if ($("#x-callout") && opts.short_callout != null) $("#x-callout").checked = !!opts.short_callout;
+    if ($("#x-zoom") && opts.short_zoom != null) $("#x-zoom").checked = !!opts.short_zoom;
+    if ($("#x-sfx") && opts.short_sfx != null) $("#x-sfx").checked = !!opts.short_sfx;
+    if ($("#x-hook") && opts.short_hook != null) $("#x-hook").checked = !!opts.short_hook;
+    if ($("#x-jump") && opts.short_jumpcut != null) $("#x-jump").checked = !!opts.short_jumpcut;
+    if ($("#x-bgmid") && opts.short_bgm_id != null) $("#x-bgmid").value = opts.short_bgm_id;
+    layout();
+  }
+
+  function fillAssetSelects() {
+    var fs = $("#x-font");
+    if (fs && ASSETS.fonts.length) {
+      var curF = fs.value || "system";
+      fs.innerHTML = ASSETS.fonts.map(function (f) {
+        return '<option value="' + esc(f.id) + '">' + esc(f.name) + (f.installed ? "" : " (자동 받기)") + "</option>";
+      }).join("");
+      fs.value = curF;
+    }
+    var bs = $("#x-bgmid");
+    if (bs && ASSETS.bgm.length) {
+      var curB = bs.value || "";
+      bs.innerHTML = '<option value="">내장 무료 BGM 사용 안 함</option>' + ASSETS.bgm.map(function (b) {
+        return '<option value="' + esc(b.id) + '">' + esc(b.name) + " · " + esc(b.mood) + "</option>";
+      }).join("");
+      bs.value = curB;
+    }
+    var ps = $("#x-preset");
+    if (ps && PRESETS.length) {
+      ps.innerHTML = '<option value="">— 편집 스타일 프리셋 불러오기 —</option>' + PRESETS.map(function (p) {
+        return '<option value="' + esc(p.id) + '">' + esc(p.name) + (p.builtin ? "" : " (내 프리셋)") + "</option>";
+      }).join("");
+    }
+  }
+
   /* ---------- 내보내기 ---------- */
   function exportBox() {
-    return '<div class="panel export"><div class="ph"><h2>내보내기</h2><button class="link small" id="open-dir">결과물 폴더 열기</button></div><div class="pb">' +
+    return '<div class="panel export"><div class="ph"><h2>내보내기 · 스타일 프리셋</h2><button class="link small" id="open-dir">결과물 폴더 열기</button></div><div class="pb">' +
       '<div class="opts">' +
-        '<div class="row"><label class="check"><input type="checkbox" id="x-shorts" checked> 세로 쇼츠 <span class="dim" id="x-sc"></span></label>' +
+        '<div class="inline" style="flex-wrap:wrap">' +
+          '<select class="input" style="flex:1;min-width:180px" id="x-preset"><option value="">— 편집 스타일 프리셋 불러오기 —</option></select>' +
+          '<button class="btn sm" type="button" id="x-psave">내 스타일 저장</button>' +
+          '<button class="btn sm ghost" type="button" id="x-pexp">JSON 내보내기</button>' +
+          '<button class="btn sm ghost" type="button" id="x-pimp">JSON 불러오기</button>' +
+          '<input type="file" id="x-pfile" accept=".json" class="hidden">' +
+        "</div>" +
+        '<div class="row mt-s"><label class="check"><input type="checkbox" id="x-shorts" checked> 세로 쇼츠 <span class="dim" id="x-sc"></span></label>' +
           '<label class="check small muted"><input type="checkbox" id="x-sub" checked> 자막 넣기</label></div>' +
         '<div class="grid2">' +
           '<div class="field"><label>쇼츠 자막 스타일</label><select class="input" id="x-style">' +
@@ -870,20 +1035,27 @@
             '<option value="pop">도파민 팝 · 호르모지 (큰 탄성 강조)</option>' +
             '<option value="vlog">감성 브이로그 (어두운 박스)</option>' +
             '<option value="clean">심플 (기본 흰 자막)</option></select></div>' +
+          '<div class="field"><label>무료 한글 폰트 <span class="dim">(상업용 OFL)</span></label><select class="input" id="x-font">' +
+            '<option value="system">기본 고딕 (맑은 고딕)</option></select></div>' +
+        "</div>" +
+        '<div class="grid2">' +
           '<div class="field"><label>가로 영상 배치</label><select class="input" id="x-layout">' +
             '<option value="blur" selected>흐린 배경 + 풀화면 (브이로그 · 야방 추천)</option>' +
             '<option value="crop">꽉 찬 세로 (얼굴 자동 추적)</option>' +
             '<option value="split">위 얼굴 줌 + 아래 전체 (2분할)</option></select></div>' +
-        "</div>" +
-        '<div class="grid2">' +
           '<div class="field"><label>현지 감성 색보정</label><select class="input" id="x-color">' +
             '<option value="warm" selected>베트남 웜톤 (여행·일상 추천)</option>' +
             '<option value="night">야방 밤거리 선명 (어두운 화면 보정)</option>' +
             '<option value="none">원본 색감 그대로</option></select></div>' +
-          '<div class="field"><label>무료 BGM <span class="dim">(선택 · 말할 때 자동 볼륨 낮춤)</span></label>' +
+        "</div>" +
+        '<div class="grid2">' +
+          '<div class="field"><label>무료 내장 BGM <span class="dim">(CC0 · 오토 덕킹)</span></label>' +
+            '<div class="pathrow"><select class="input" id="x-bgmid"><option value="">사용 안 함</option></select>' +
+            '<button class="btn sm ghost" type="button" id="x-bgm-play">▶</button></div></div>' +
+          '<div class="field"><label>내 PC BGM 파일 <span class="dim">(선택 · 내장보다 우선)</span></label>' +
             '<div class="pathrow"><input class="input" id="x-bgm" placeholder="mp3 · wav (비워도 됨)"><button class="btn" type="button" data-pick="x-bgm" data-kind="audio">찾아보기</button></div></div>' +
         "</div>" +
-        '<div class="inline">' +
+        '<div class="inline" style="flex-wrap:wrap">' +
           '<label class="check small"><input type="checkbox" id="x-title" checked> 상단 제목 띠</label>' +
           '<label class="check small"><input type="checkbox" id="x-callout" checked> 괄호 추임새</label>' +
           '<label class="check small"><input type="checkbox" id="x-zoom"> 피크 팝 줌인</label>' +
@@ -914,18 +1086,60 @@
     $("#open-dir").addEventListener("click", function () {
       busy($("#open-dir"), function () { return api("POST", "/api/open", { project_id: P.project.id }); });
     });
-    ["#x-sub", "#x-hsub"].forEach(function (s) { $(s).addEventListener("change", layout); });
+    ["#x-sub", "#x-hsub", "#x-color", "#x-layout", "#x-style"].forEach(function (s) {
+      if ($(s)) $(s).addEventListener("change", layout);
+    });
+    fillAssetSelects();
+    $("#x-preset").addEventListener("change", function () {
+      var id = $("#x-preset").value;
+      var found = PRESETS.find(function (x) { return x.id === id; });
+      if (found) { applyPresetOptions(found.options); toast("프리셋 '" + found.name + "' 을 적용했습니다."); }
+    });
+    $("#x-psave").addEventListener("click", function () {
+      var name = prompt("저장할 스타일 프리셋 이름을 적어주세요 (예: 내 야방 쇼츠)");
+      if (!name || !name.trim()) return;
+      busy($("#x-psave"), async function () {
+        var r = await api("POST", "/api/presets", { name: name.trim(), options: currentExportOptions() });
+        PRESETS = r.presets || PRESETS;
+        fillAssetSelects();
+        toast("프리셋을 저장했습니다.");
+      });
+    });
+    $("#x-pexp").addEventListener("click", function () {
+      var data = JSON.stringify({ format: "unicut-preset", version: 1, options: currentExportOptions() }, null, 2);
+      var blob = new Blob([data], { type: "application/json" });
+      var a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "my-style.unicut-preset.json";
+      a.click();
+      toast("프리셋 JSON 파일을 내려받았습니다.");
+    });
+    $("#x-pimp").addEventListener("click", function () { $("#x-pfile").click(); });
+    $("#x-pfile").addEventListener("change", function () {
+      var f = $("#x-pfile").files[0];
+      if (!f) return;
+      var rd = new FileReader();
+      rd.onload = function () {
+        try {
+          var obj = JSON.parse(String(rd.result || "{}"));
+          applyPresetOptions(obj.options || obj);
+          toast("프리셋 파일을 불러왔습니다.");
+        } catch (e) { toast("프리셋 JSON 형식이 올바르지 않습니다.", true); }
+      };
+      rd.readAsText(f, "utf-8");
+    });
+    $("#x-bgm-play").addEventListener("click", function () {
+      var bid = $("#x-bgmid").value;
+      if (!bid) { toast("먼저 내장 BGM 을 골라주세요."); return; }
+      playAudioUrl("/api/assets/bgm/" + encodeURIComponent(bid));
+    });
     $("#x-go").addEventListener("click", function () {
       busy($("#x-go"), async function () {
-        await api("POST", "/api/projects/" + P.project.id + "/render", {
+        await api("POST", "/api/projects/" + P.project.id + "/render", Object.assign({
           shorts: $("#x-shorts").checked, highlight: $("#x-hl").checked,
           subtitles_short: $("#x-sub").checked, subtitles_highlight: $("#x-hsub").checked,
-          short_style: $("#x-style").value, short_layout: $("#x-layout").value,
-          short_title_bar: $("#x-title").checked, short_hook: $("#x-hook").checked,
-          short_jumpcut: $("#x-jump").checked, short_color: $("#x-color").value,
-          short_zoom: $("#x-zoom").checked, short_callout: $("#x-callout").checked,
-          short_sfx: $("#x-sfx").checked, short_bgm: $("#x-bgm").value
-        });
+          short_bgm: $("#x-bgm").value
+        }, currentExportOptions()));
         toast("대기열에 넣었습니다.");
         await loadProject(P.project.id, false);
       });

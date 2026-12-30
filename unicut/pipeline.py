@@ -499,6 +499,8 @@ def run_render(ctx: Ctx):
     short_callout = bool(ctx.payload.get("short_callout", True))
     short_sfx = bool(ctx.payload.get("short_sfx", False))
     short_bgm = str(ctx.payload.get("short_bgm") or "").strip()
+    short_font = str(ctx.payload.get("short_font") or "system").strip()
+    short_bgm_id = str(ctx.payload.get("short_bgm_id") or "").strip()
 
     for i, c in enumerate(shorts, 1):
         name = out_dir / f"쇼츠_{i:02d}_{render.clock(c['start'])}.mp4"
@@ -512,7 +514,7 @@ def run_render(ctx: Ctx):
                 style=short_style, layout=short_layout, title_bar=short_title_bar,
                 hook=short_hook, jumpcut=short_jumpcut, vad_spans=vad_spans,
                 color_look=short_color, peak_zoom=short_zoom, callout_on=short_callout,
-                use_sfx=short_sfx, bgm_path=short_bgm,
+                use_sfx=short_sfx, bgm_path=short_bgm, font_id=short_font, bgm_id=short_bgm_id,
             )
             db.add_output(ctx_.pid, ctx_.job["id"], "short", str(name))
         step(ctx, f"short:{c['id']}", f"쇼츠 만들기 {i}/{len(shorts)}", one)
