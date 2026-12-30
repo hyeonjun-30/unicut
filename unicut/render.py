@@ -87,15 +87,16 @@ def _format_words_line(words: list[dict], active_idx: int, style: str, first_sli
     if style == "pop":
         hi_color = "&H0000FFFF&"      # 형광 노랑
         pw_color = "&H0055FF88&"      # 형광 민트
-        hi_scale = r"\fscx114\fscy114"
+        hi_scale = r"\fscx109\fscy109"
     elif style == "vlog":
+        # BorderStyle=3(박스 자막)은 단어 크기를 키우면 박스 전체가 덜덜 떨리므로 색상만 깔끔하게 강조
         hi_color = "&H0070C2FF&"      # 따뜻한 오렌지
         pw_color = "&H0070C2FF&"
-        hi_scale = r"\fscx104\fscy104"
+        hi_scale = ""
     else:  # variety (예능형)
         hi_color = "&H0000EAFF&"      # 선명한 예능 노랑
         pw_color = "&H004878FF&"      # 리액션·숫자 주황빨강
-        hi_scale = r"\fscx110\fscy110"
+        hi_scale = r"\fscx105\fscy105"
 
     parts = []
     for i, w in enumerate(words):
@@ -111,9 +112,9 @@ def _format_words_line(words: list[dict], active_idx: int, style: str, first_sli
 
     prefix = ""
     if first_slice and style == "pop":
-        prefix = r"{\fscx92\fscy92\t(0,75,\fscx106\fscy106)\t(75,140,\fscx100\fscy100)}"
+        prefix = r"{\fscx95\fscy95\t(0,70,\fscx104\fscy104)\t(70,130,\fscx100\fscy100)}"
     elif first_slice and style == "variety":
-        prefix = r"{\fscx96\fscy96\t(0,65,\fscx103\fscy103)\t(65,120,\fscx100\fscy100)}"
+        prefix = r"{\fscx97\fscy97\t(0,60,\fscx102\fscy102)\t(60,110,\fscx100\fscy100)}"
     return prefix + " ".join(parts)
 
 
@@ -167,8 +168,8 @@ def write_ass(
         "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, "
         "MarginV, Encoding\n"
         f"Style: Main,{font},{size},&H00FFFFFF,&H00FFFFFF,&H00000000,{back},-1,0,0,0,100,100,0,0,{border},{outline},{shadow},2,60,60,{margin_v},1\n"
-        f"Style: TopTitle,{font},66,&H0000EAFF,&H00FFFFFF,&H00000000,&HB0121216,-1,0,0,0,100,100,1,0,3,14,0,8,70,70,130,1\n"
-        f"Style: HookTag,{font},50,&H00FFFFFF,&H00FFFFFF,&H002F48E5,&H80000000,-1,0,0,0,100,100,1,0,3,12,0,8,70,70,330,1\n"
+        f"Style: TopTitle,{font},58,&H0000EAFF,&H00FFFFFF,&H00000000,&HC0101014,-1,0,0,0,100,100,1,0,3,10,0,8,70,70,130,1\n"
+        f"Style: HookTag,{font},48,&H00FFFFFF,&H00FFFFFF,&H002F48E5,&H80000000,-1,0,0,0,100,100,1,0,3,10,0,8,70,70,320,1\n"
         f"Style: Callout,{font},56,&H0088FFAA,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,6,2,8,70,70,410,1\n\n"
         "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
     )
@@ -252,11 +253,11 @@ def compute_jump_keeps(
     vad_spans: list[dict] | None,
     a: float,
     b: float,
-    pad: float = 0.18,
-    min_gap: float = 0.70,
-    max_segs: int = 16,
+    pad: float = 0.15,
+    min_gap: float = 0.55,
+    max_segs: int = 18,
 ) -> list[tuple[float, float]]:
-    """구간 [a, b] 안에서 Silero VAD 발화 구간만 남겨 0.7초 이상 긴 정적을 압축합니다 (상대 시각)."""
+    """구간 [a, b] 안에서 Silero VAD 발화 구간만 남겨 0.55초 이상 긴 정적을 압축합니다 (상대 시각)."""
     dur = max(0.1, b - a)
     if not vad_spans or dur < 5.0:
         return [(0.0, dur)]
@@ -626,11 +627,32 @@ def concat(parts: list[Path], out_path: Path, work: Path, total: float,
 
 def make_preview(src: str, info: dict, out_path: Path, profile: Profile,
                  on_progress: Callable[[float], None], should_stop: Callable[[], bool]) -> None:
-    """화면에서 돌려볼 가벼운 영상 (짧은 쪽 480픽셀). 원본은 그대로 두고 결과물은 원본으로 만듭니다."""
+    """화면에서 돌려볼 미리보기 영상.
+
+    이미 브라우저가 바로 재생할 수 있는 H.264 + AAC/MP3 (1080p 이하) 영상인데 컨테이너만 mpegts(.ts 등)인 경우
+    재인코딩 대신 `-c copy` 고속 재포장으로 수 초 안에 끝냅니다 (6시간 방송 47분 → 약 5~10초).
+    """
+    tmp = out_path.with_suffix(".tmp.mp4")
+    can_remux = (
+        info.get("vcodec") == "h264"
+        and info.get("acodec") in ("aac", "mp3", "")
+        and max(int(info.get("width") or 0), int(info.get("height") or 0)) <= 1920
+    )
+    if can_remux:
+        try:
+            remux_args = ["-i", str(Path(src).resolve()), "-c", "copy", "-movflags", "+faststart"]
+            if info.get("acodec") == "aac":
+                remux_args = ["-i", str(Path(src).resolve()), "-c", "copy", "-bsf:a", "aac_adtstoasc", "-movflags", "+faststart"]
+            run_ffmpeg([*remux_args, str(tmp.resolve())],
+                       info["duration"], on_progress, should_stop, what="미리보기 고속 변환")
+            tmp.replace(out_path)
+            return
+        except Exception:
+            tmp.unlink(missing_ok=True)
+
     vf = "scale=-2:480" if info["width"] >= info["height"] else "scale=480:-2"
     enc = (["-c:v", "libx264", "-preset", "ultrafast", "-crf", "30", "-tune", "fastdecode"]
            if profile.encoder == "libx264" else encoder_args(profile.encoder, "fast"))
-    tmp = out_path.with_suffix(".tmp.mp4")
     run_ffmpeg(["-i", str(Path(src).resolve()), "-vf", vf + ",fps=30", *enc, "-pix_fmt", "yuv420p",
                 "-g", "60",  # 2초마다 키프레임 → 넘겨볼 때 바로바로
                 "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-movflags", "+faststart", str(tmp.resolve())],

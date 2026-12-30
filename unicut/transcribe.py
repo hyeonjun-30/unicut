@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import re
 import wave
 from typing import Callable
 
@@ -18,6 +19,48 @@ import numpy as np
 from .aspects import Cancelled, UnicutError, log
 from .hardware import Profile, add_cuda_dlls
 from .paths import MODEL_DIR
+
+# Whisper가 무음·길거리 소음에서 자주 뱉는 대표 환각 문구
+_HALLUCINATION_PHRASES = (
+    "구독과 좋아요",
+    "구독 좋아요",
+    "시청해 주셔서 감사합니다",
+    "시청해주셔서 감사합니다",
+    "영상이 유익하셨다면",
+    "한글자막",
+    "자막 제공",
+    "MBC 뉴스",
+    "KBS 뉴스",
+    "SBS 뉴스",
+    "아마라.org",
+    "amara.org",
+    "브이로그 대화입니다",
+    "인터넷 방송 대화입니다",
+)
+_REPEAT_WORD_RE = re.compile(r"(\S{1,6})(?:\s+\1){2,}")
+_REPEAT_CHAR_RE = re.compile(r"(.)\1{6,}")
+
+
+def is_hallucination(text: str, no_speech_prob: float = 0.0,
+                     avg_logprob: float = 0.0, compression_ratio: float = 1.0) -> bool:
+    """음성 인식 결과 중 무음/소음 환각·반복 헛소리를 걸러냅니다."""
+    t = (text or "").strip()
+    if not t:
+        return True
+    # 1) 확률/압축률 지표 기반 차단
+    if no_speech_prob >= 0.65 and avg_logprob < -0.5:
+        return True
+    if avg_logprob < -1.05:
+        return True
+    if compression_ratio > 2.2:
+        return True
+    # 2) 같은 짧은 단어 3회 이상 반복 ("앤옴? 앤옴? 앤옴?"), 같은 글자 7회 이상 반복
+    if _REPEAT_WORD_RE.search(t) or _REPEAT_CHAR_RE.search(t):
+        return True
+    # 3) 유명 환각 상투어 (짧은 단독 문장일 때만)
+    if len(t) <= 32 and any(p in t for p in _HALLUCINATION_PHRASES):
+        return True
+    return False
 
 
 def load_model(profile: Profile):
@@ -52,14 +95,9 @@ def load_model(profile: Profile):
 
 def _options(profile: Profile, hotwords: str, lang_mode: str = "ko") -> dict:
     # lang_mode == "auto": 한국어 + 외국어(베트남어·영어 등) 혼용 방송 — 언어 자동 감지
+    # 주의: 설명 문장을 initial_prompt 로 넣으면 시끄러운 구간에서 그 문장이 그대로 자막 환각으로 튀어나옵니다.
+    # 따라서 initial_prompt 는 쓰지 않고, 별명·고유명사만 hotwords 로 넘깁니다.
     mixed = (lang_mode == "auto")
-    prompt = (
-        "한국어와 현지어(베트남어, 영어)가 섞인 여행·일상 브이로그 대화입니다."
-        if mixed else
-        "한국어 인터넷 방송 대화입니다. 리액션, 웃음, 여행·일상·게임 용어, 별명을 자연스럽게 적습니다."
-    )
-    if hotwords:
-        prompt += " 주요 단어: " + ", ".join(hotwords.split()[:25])
     opt = dict(
         language=None if mixed else "ko",
         vad_filter=True,                   # 말 없는 구간은 건너뜀 → 빠르고, 헛소리(환각)도 줄어듦
@@ -67,7 +105,11 @@ def _options(profile: Profile, hotwords: str, lang_mode: str = "ko") -> dict:
         word_timestamps=True,              # 단어마다 시각 → 자막을 말에 딱 맞춤
         condition_on_previous_text=False,  # 긴 방송에서 같은 문장이 반복되는 현상 방지
         beam_size=5 if profile.whisper_device == "cuda" else 3,  # CPU 최악 환경에서도 품질 우선
-        initial_prompt=prompt,
+        no_speech_threshold=0.6,
+        log_prob_threshold=-0.8,
+        compression_ratio_threshold=2.2,
+        repetition_penalty=1.1,
+        no_repeat_ngram_size=3,
     )
     if hotwords:
         opt["hotwords"] = hotwords         # 별명·고유명사를 미리 알려주면 덜 틀립니다
@@ -78,8 +120,10 @@ def _run(model, audio, opt: dict):
     try:
         return model.transcribe(audio, **opt)
     except TypeError:
-        opt = {k: v for k, v in opt.items() if k != "hotwords"}  # 오래된 faster-whisper
-        return model.transcribe(audio, **opt)
+        # 구버전 faster-whisper 호환 폴백
+        fallback_drop = {"hotwords", "repetition_penalty", "no_repeat_ngram_size"}
+        opt2 = {k: v for k, v in opt.items() if k not in fallback_drop}
+        return model.transcribe(audio, **opt2)
 
 
 def _collect(segments, offset: float, lo: float, hi: float, should_stop, on_seg) -> list[dict]:
@@ -91,11 +135,17 @@ def _collect(segments, offset: float, lo: float, hi: float, should_stop, on_seg)
         on_seg(seg.end)
         if e < lo or s > hi:
             continue
+        text = seg.text.strip()
+        if is_hallucination(
+            text,
+            no_speech_prob=float(getattr(seg, "no_speech_prob", 0.0) or 0.0),
+            avg_logprob=float(getattr(seg, "avg_logprob", 0.0) or 0.0),
+            compression_ratio=float(getattr(seg, "compression_ratio", 1.0) or 1.0),
+        ):
+            continue
         words = [{"start": round(w.start + offset, 2), "end": round(w.end + offset, 2), "word": w.word}
                  for w in (seg.words or [])]
-        text = seg.text.strip()
-        if text:
-            out.append({"start": round(s, 2), "end": round(e, 2), "text": text, "words": words})
+        out.append({"start": round(s, 2), "end": round(e, 2), "text": text, "words": words})
     return out
 
 

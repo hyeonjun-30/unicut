@@ -392,8 +392,9 @@ def ai_title(cid: int, body: dict | None = None):
     c = db.get_candidate(cid)
     if not c:
         raise UnicutError("없는 후보입니다.")
+    p = db.get_project(c["project_id"]) or {}
     lines = captions.lines_for(c, transcript(c["project_id"]), db.corrections())
-    res = llm.suggest_titles_and_story(c, lines, model=(body or {}).get("model"))
+    res = llm.suggest_titles_and_story(c, lines, model=(body or {}).get("model"), video_path=p.get("video_path") or "")
     return ok(**res)
 
 

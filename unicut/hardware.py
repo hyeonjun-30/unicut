@@ -224,7 +224,7 @@ def assign_ai_tier(p: Profile) -> None:
             "채팅 지연 자동 보정 + MMR 다양성 선택",
             "개인화 가중치·컷 호흡·임베딩 취향 학습",
             "YAMNet 오디오 이벤트 AI (웃음·환호·BGM 경고)",
-            "YuNet 얼굴 자동 추적(9:16 크롭) + 화면 움직임 AI",
+            "YuNet 얼굴 자동 추적(9:16 크롭) + CLIP 시각 의미 AI",
             "방송 전체 고정밀 음성 인식 (large-v3)",
         ]
     elif has_cuda and vram >= 5000 and cc >= 7.0:
@@ -235,7 +235,7 @@ def assign_ai_tier(p: Profile) -> None:
             "채팅 지연 자동 보정 + MMR 다양성 선택",
             "개인화 가중치·컷 호흡·임베딩 취향 학습",
             "YAMNet 오디오 이벤트 AI (웃음·환호·BGM 경고)",
-            "YuNet 얼굴 자동 추적(9:16 크롭) + 화면 움직임 AI",
+            "YuNet 얼굴 자동 추적(9:16 크롭) + CLIP 시각 의미 AI",
             "방송 전체 음성 인식 (medium)",
         ]
     elif (has_cuda and vram >= 2500) or (p.ram_gb >= 16 and p.cores >= 8):
@@ -246,7 +246,7 @@ def assign_ai_tier(p: Profile) -> None:
             "채팅 지연 자동 보정 + MMR 다양성 선택",
             "개인화 가중치·컷 호흡·임베딩 취향 학습",
             "YAMNet 오디오 이벤트 AI (후보 풀 웃음·환호·BGM 경고)",
-            "YuNet 얼굴 자동 추적(9:16 크롭) + 화면 움직임 AI",
+            "YuNet 얼굴 자동 추적(9:16 크롭) + CLIP 시각 의미 AI",
             "후보 풀(2배) 정밀 음성 인식",
         ]
     else:

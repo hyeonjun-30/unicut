@@ -162,7 +162,8 @@ prev = WORK_DIR / f"p{pid2}" / "preview.mp4"
 check(".ts 원본이면 미리보기 영상을 만듦", prev.exists())
 if prev.exists():
     pi = probe(prev)
-    check("미리보기는 짧은 쪽 480", min(pi["width"], pi["height"]) == 480, pi)
+    check("미리보기는 브라우저 재생 가능한 mp4 (H.264 고속 재포장 또는 480p)",
+          pi["vcodec"] == "h264" and "mp4" in pi["format"], pi)
 check(".mp4 원본은 미리보기를 안 만듦 (시간 아끼기)", not (WORK_DIR / f"p{pid}" / "preview.mp4").exists())
 db.enqueue(pid2, "render", {"shorts": True, "highlight": False})
 run_all()
@@ -390,7 +391,7 @@ for st_name in ("variety", "pop", "vlog", "clean"):
     render.write_ass(ap, rich_demo, vertical=True, style=st_name, title="베트남 현지 대박 순간", total_dur=15.0, hook_dur=1.5)
     atxt = ap.read_text(encoding="utf-8")
     check(f"ASS 스타일({st_name}) 제목 띠·훅 태그 생성", "TopTitle" in atxt and "잠시 후 하이라이트" in atxt)
-check("예능(variety) ASS 에 실시간 단어 강조 태그 포함", r"\fscx110" in (TMP / "test_variety.ass").read_text(encoding="utf-8"))
+check("예능(variety) ASS 에 실시간 단어 강조 태그 포함", r"\fscx105" in (TMP / "test_variety.ass").read_text(encoding="utf-8"))
 
 # 실제 ffmpeg 렌더링: split(2분할) + pop 자막 + 상단 제목 띠 + 맨 앞 1.5초 훅
 short_split = TMP / "short_split_hook.mp4"
@@ -492,6 +493,91 @@ render.render_short(
 sti = probe(short_studio)
 check("중간 자르기(3초)+1.25배속+다중SFX+내장BGM 렌더링 (1080x1920, 약 7.2초)",
       (sti["width"], sti["height"]) == (1080, 1920) and 6.5 <= sti["duration"] <= 8.0, sti)
+
+# ---------- 7단계(v0.8.0): 3대 영상 AI 조합 — CLIP 시각 의미 임베딩 · 시각 MMR · 비전 LLM 프레임 추출 ----------
+from unicut import clip_ai  # noqa: E402
+
+blob = clip_ai.preprocess_bgr_frames(frames_test[:2])
+check("CLIP 전처리: [N, 3, 224, 224] float32 정규화", blob.shape == (2, 3, 224, 224) and blob.dtype == np.float32, blob.shape)
+
+class FakeClipSession:
+    def get_inputs(self):
+        return [N(name="pixel_values")]
+    def run(self, _out, feed):
+        n = feed["pixel_values"].shape[0]
+        arr = np.zeros((n, 512), dtype=np.float32)
+        arr[0, 0] = 1.0
+        if n > 1:
+            arr[1:, 1] = 1.0  # 프레임 0과 직교(완전 다른 장면) → semantic_change = 1.0
+        return [arr]
+
+cres = clip_ai.encode_frames(frames_test[:2], session=FakeClipSession())
+check("CLIP 인코딩: 512차원 정규화 임베딩 + 장면 의미 급변도",
+      cres is not None and cres["embedding"].shape == (512,) and cres["semantic_change"] >= 0.9, cres and cres["semantic_change"])
+
+# 시각 MMR: 1등(v1), 2등 후보(v1과 동일 0.95점), 3등 후보(v2 직교 0.90점) → 2순위에 시각적으로 다른 3등이 올라와야 함
+v1 = np.zeros(512, dtype=np.float32); v1[0] = 1.0
+v2 = np.zeros(512, dtype=np.float32); v2[1] = 1.0
+it1, it2, it3 = {"id": 1, "score": 1.0}, {"id": 2, "score": 0.95}, {"id": 3, "score": 0.90}
+reranked = clip_ai.visual_mmr_rerank([it1, it2, it3], {id(it1): v1, id(it2): v1, id(it3): v2}, count=3)
+check("CLIP 시각 MMR 다양성: 1등 유지 & 2등에 시각적으로 다른 장면 우선 선택",
+      [x["id"] for x in reranked[:2]] == [1, 3], [x["id"] for x in reranked])
+
+b64_frames = llm._extract_jpeg_frames_b64(str(video), 50.0, 60.0, 70.0)
+check("비전 LLM(Ollama)용 대표 JPEG 3장 추출 성공", len(b64_frames) == 3 and all(len(x) > 500 for x in b64_frames), len(b64_frames))
+
+# ---------- 8단계(v0.8.0 품질 보정): 컷 앞 정적 제거 · 환각 차단 · vlog 박스 떨림 방지 · 어절 제목 · 고속 미리보기 ----------
+check("Whisper 환각 필터: 반복·프롬프트 유출·저신뢰 차단 & 정상 문장 통과",
+      transcribe.is_hallucination("앤옴? 앤옴? 앤옴? 앤옴? 어 뭐야?")
+      and transcribe.is_hallucination("현지어·일상 브이로그 대화입니다.")
+      and transcribe.is_hallucination("정상 문장", no_speech_prob=0.8, avg_logprob=-0.6)
+      and not transcribe.is_hallucination("와 여기 야시장 진짜 미쳤다!"))
+check("Whisper 옵션: initial_prompt 미사용(환각 유출 방지)", "initial_prompt" not in opt_auto and "initial_prompt" not in opt_ko)
+
+# 맨 앞 5.8초 빈 정적이 있는 구간 → 첫 발화 직전(5.45초 부근)으로 자동 당김
+dead_segs = [{"start": 5.83, "end": 8.5, "text": "자 시작합니다"}, {"start": 9.0, "end": 22.0, "text": "대박 사건"}]
+a_trim, b_trim = analyze._trim_leading_dead_air(0.0, 26.0, dead_segs, 60.0, 15.0, 59.0)
+check("컷 시작 앞 빈 정적(5.8초) 자동 제거", 5.0 <= a_trim <= 5.7 and (b_trim - a_trim) >= 15.0, (a_trim, b_trim))
+
+# vlog 박스 자막은 크기 확대(\fscx) 없이 색상만 강조
+vlog_line = render._format_words_line([{"word": "호치민"}, {"word": "야시장"}], 0, "vlog", True)
+check("vlog 자막 박스 떨림 방지(\\fscx 미포함)", r"\fscx" not in vlog_line, vlog_line)
+
+# 자동 제목: 문장부호/어절 단위 깔끔한 절단
+t_clean = captions.auto_title({"peak": 10.0}, [{"start": 9.0, "end": 11.0, "text": "야, 너 오늘 출근하냐? 카톡으로 물어봤어"}])
+check("자동 제목 어절/문장부호 단위 절단", t_clean == "야, 너 오늘 출근하냐?", t_clean)
+
+# 고속 미리보기 remux 검증 (h264 + aac)
+prev_fast = TMP / "preview_fast.mp4"
+render.make_preview(str(video), probe(video), prev_fast, prof, lambda _f: None, lambda: False)
+check("미리보기 H.264 고속 재포장(-c copy) 성공", prev_fast.is_file() and prev_fast.stat().st_size > 10000)
+
+# ---------- 9단계(v0.8.0 재미 엔진): 킥 채팅 자동 탐지 · AI 재미 심사위원 ----------
+u_got = fetcher.extract_kick_uuid("[2026-12-29] Vietnam [01a2c1b9-f7c0-757d-99f3-cb9ae811ea29].mp4")
+check("킥 VOD 파일명에서 UUID 자동 추출", u_got == "01a2c1b9-f7c0-757d-99f3-cb9ae811ea29", u_got)
+
+# 동반 채팅 파일 자동 탐지
+comp_v = TMP / "kick_vod [11111111-2222-3333-4444-555555555555].mp4"
+comp_c = TMP / "kick_chat_11111111-2222-3333-4444-555555555555.json"
+comp_v.write_bytes(b"0")
+comp_c.write_text('[{"offset": 10.0, "text": "ㅋㅋㅋ"}]', encoding="utf-8")
+check("영상 옆 동반 채팅 파일 UUID 기반 자동 탐지", fetcher.find_companion_chat(str(comp_v)) == str(comp_c))
+
+# AI 재미 심사위원: 대사 1줄 멍때림·후원안내·환각은 낮고, 티키타카 에피소드는 높음
+sc_boring, _ = llm.rule_fun_score({"start": 0, "end": 35, "text": "만원짜리 해야 만원으로 쏘셔야 된다니까"}, [
+    {"start": 10, "end": 15, "text": "만원짜리 해야 만원으로 쏘셔야 된다니까"}
+])
+sc_empty, _ = llm.rule_fun_score({"start": 0, "end": 35, "text": "여기 있구나"}, [{"start": 12, "end": 14, "text": "여기 있구나"}])
+sc_hall, _ = llm.rule_fun_score({"start": 0, "end": 35, "text": "앤옴? 앤옴? 앤옴? 앤옴?"}, [{"start": 5, "end": 9, "text": "앤옴? 앤옴? 앤옴? 앤옴?"}])
+sc_fun, _ = llm.rule_fun_score({"start": 0, "end": 26, "text": "", "reasons": {"laugh": 0.45}}, [
+    {"start": 1, "end": 4, "text": "야 여기 현지 야시장 대박인데?"},
+    {"start": 5, "end": 8, "text": "진짜 얼마야 이거? 5천원이라고?!"},
+    {"start": 9, "end": 13, "text": "와 미쳤다 완전 사기 아니야 ㅋㅋㅋ"},
+    {"start": 14, "end": 19, "text": "아니 사장님이 서비스로 하나 더 줬어!"},
+])
+check("AI 재미 심사위원: 티키타카 에피소드 > 후원안내·멍때림·환각",
+      sc_fun >= 7.5 and sc_boring <= 4.5 and sc_empty <= 3.0 and sc_hall <= 1.5,
+      (sc_fun, sc_boring, sc_empty, sc_hall))
 
 print(f"\n실패 {len(fails)}건", fails)
 sys.exit(1 if fails else 0)

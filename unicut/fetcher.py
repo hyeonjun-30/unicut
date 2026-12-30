@@ -273,3 +273,139 @@ def free_gb(path: Path) -> float:
     except OSError:
         return 0.0
 
+
+# ---------- 킥(Kick) 채팅 자동 탐지 · 수집 ----------
+_UUID_RE = re.compile(r"([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})", re.I)
+
+
+def extract_kick_uuid(text: str | None) -> str | None:
+    """킥 다시보기 URL 또는 파일명([uuid].mp4 등)에서 VOD UUID 를 추출합니다."""
+    if not text:
+        return None
+    m = _UUID_RE.search(str(text))
+    return m.group(1).lower() if m else None
+
+
+def find_companion_chat(video_path: str | None) -> str | None:
+    """영상 파일 옆(또는 형제 채팅 폴더)에 같이 저장된 킥·숲 채팅 파일을 자동으로 찾습니다."""
+    if not video_path:
+        return None
+    vp = Path(video_path)
+    if not vp.exists():
+        return None
+    uuid = extract_kick_uuid(vp.name)
+    stem = vp.stem
+    exts = (".json", ".jsonl", ".csv", ".txt")
+    dirs = [vp.parent]
+    for sub in ("채팅", "chat", "chats", "Chat"):
+        for base in (vp.parent, vp.parent.parent):
+            cand_dir = base / sub
+            if cand_dir.is_dir():
+                dirs.append(cand_dir)
+    for d in dirs:
+        try:
+            for f in d.iterdir():
+                if not f.is_file() or f.suffix.lower() not in exts:
+                    continue
+                if uuid and uuid in f.name.lower():
+                    return str(f)
+                if len(stem) >= 10 and f.stem.startswith(stem[:24]) and f != vp:
+                    return str(f)
+        except OSError:
+            continue
+    return None
+
+
+def fetch_kick_chat(uuid_or_url: str, out_path: Path, should_stop: Callable[[], bool] | None = None,
+                    max_steps: int = 120) -> Path | None:
+    """킥 공개 VOD API 에서 채팅 타임스탬프를 자동 수집해 JSON 으로 저장합니다.
+
+    Cloudflare 차단·오프라인·만료 VOD 등으로 실패해도 None 만 돌려주어 분석을 멈추지 않습니다.
+    """
+    import json
+    import os
+    from datetime import timedelta, timezone
+
+    if os.environ.get("UNICUT_OFFLINE"):
+        return None
+    uuid = extract_kick_uuid(uuid_or_url)
+    if not uuid:
+        return None
+    try:
+        from curl_cffi import requests as c_req
+    except Exception:
+        return None
+
+    try:
+        r = c_req.get(f"https://kick.com/api/v1/video/{uuid}", impersonate="chrome", timeout=12)
+        if r.status_code != 200:
+            log.info("킥 VOD 정보 조회 실패 (%s): HTTP %s", uuid, r.status_code)
+            return None
+        vinfo = r.json()
+        ls = vinfo.get("livestream") or {}
+        ch_id = ls.get("channel_id") or (ls.get("channel") or {}).get("id")
+        raw_start = ls.get("start_time") or ls.get("created_at") or vinfo.get("created_at")
+        dur_ms = int(ls.get("duration") or vinfo.get("duration") or 0)
+        if not ch_id or not raw_start:
+            return None
+        start_str = str(raw_start).replace(" ", "T")
+        if not start_str.endswith("Z") and "+" not in start_str:
+            start_str += "+00:00"
+        start_dt = datetime.fromisoformat(start_str.replace("Z", "+00:00"))
+        if start_dt.tzinfo is None:
+            start_dt = start_dt.replace(tzinfo=timezone.utc)
+        dur_sec = max(60.0, dur_ms / 1000.0 if dur_ms > 100000 else float(dur_ms or 3600))
+
+        # 방송 전체 길이에 맞춰 균일 간격(최소 30초 ~ 최대 5분)으로 채팅 밀도 스냅샷 수집
+        step_sec = max(30.0, dur_sec / max(1, max_steps))
+        seen_ids: set[str] = set()
+        msgs: list[dict] = []
+        cur = 0.0
+        while cur < dur_sec:
+            if should_stop and should_stop():
+                raise Cancelled()
+            t_iso = (start_dt + timedelta(seconds=cur)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+            resp = c_req.get(
+                f"https://kick.com/api/v2/channels/{ch_id}/messages",
+                params={"start_time": t_iso},
+                impersonate="chrome",
+                timeout=10,
+            )
+            if resp.status_code == 200:
+                data = (resp.json().get("data") or {}).get("messages") or []
+                for m in data:
+                    mid = str(m.get("id") or "")
+                    if mid and mid in seen_ids:
+                        continue
+                    if mid:
+                        seen_ids.add(mid)
+                    ca = m.get("created_at")
+                    if not ca:
+                        continue
+                    try:
+                        mdt = datetime.fromisoformat(str(ca).replace("Z", "+00:00"))
+                        if mdt.tzinfo is None:
+                            mdt = mdt.replace(tzinfo=timezone.utc)
+                        off = (mdt - start_dt).total_seconds()
+                        if 0 <= off <= dur_sec:
+                            msgs.append({"offset": round(off, 2), "text": str(m.get("content") or "")[:120]})
+                    except ValueError:
+                        continue
+            elif resp.status_code in (403, 429):
+                break
+            cur += step_sec
+
+        if len(msgs) < 5:
+            log.info("킥 채팅 수집 결과 부족 (%d건) — 건너뜀", len(msgs))
+            return None
+        msgs.sort(key=lambda x: x["offset"])
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(msgs, ensure_ascii=False), encoding="utf-8")
+        log.info("킥 채팅 자동 수집 완료: %d건 → %s", len(msgs), out_path.name)
+        return out_path
+    except Cancelled:
+        raise
+    except Exception as e:
+        log.info("킥 채팅 자동 수집 건너뜀: %s", e)
+        return None
+

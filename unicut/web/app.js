@@ -1003,8 +1003,8 @@
     var bs = $("#x-bgmid");
     if (bs && ASSETS.bgm.length) {
       var curB = bs.value || "";
-      bs.innerHTML = '<option value="">내장 무료 BGM 사용 안 함</option>' + ASSETS.bgm.map(function (b) {
-        return '<option value="' + esc(b.id) + '">' + esc(b.name) + " · " + esc(b.mood) + "</option>";
+      bs.innerHTML = '<option value="">사용 안 함 (실제 BGM은 오른쪽 MP3 파일 추천)</option>' + ASSETS.bgm.map(function (b) {
+        return '<option value="' + esc(b.id) + '">' + esc(b.name) + " · " + esc(b.mood) + " (테스트용 신스)</option>";
       }).join("");
       bs.value = curB;
     }
@@ -1061,7 +1061,7 @@
           '<label class="check small"><input type="checkbox" id="x-zoom"> 피크 팝 줌인</label>' +
           '<label class="check small"><input type="checkbox" id="x-sfx"> 팝 효과음</label>' +
           '<label class="check small"><input type="checkbox" id="x-hook"> 맨 앞 1.5초 훅</label>' +
-          '<label class="check small"><input type="checkbox" id="x-jump"> 무음 점프컷</label>' +
+          '<label class="check small"><input type="checkbox" id="x-jump" checked> 무음 점프컷</label>' +
         "</div>" +
         '<div class="row mt-s"><label class="check"><input type="checkbox" id="x-hl" checked> 가로 하이라이트 모음 <span class="dim" id="x-hc"></span></label>' +
           '<label class="check small muted"><input type="checkbox" id="x-hsub"> 자막 넣기</label></div>' +
@@ -1238,11 +1238,11 @@
     var w = L.weights || {}, pr = L.prefs || {}, b = L.boundaries || {};
     var boundTxt = b.short ? ("쇼츠 앞 " + b.short.before + "초 · 뒤 " + b.short.after + "초 (" + b.short.samples + "건)") : "기본값 (앞 22초 · 뒤 13초)";
     var llmTxt = (ollama && ollama.available)
-      ? ("연결됨 · " + esc(ollama.recommended || "") + " (총 " + (ollama.models || []).length + "개 모델)")
-      : '미연결 (없어도 기본 추천 동작 · <a href="https://ollama.com" target="_blank">Ollama 설치</a> 시 로컬 LLM 제목·기승전결 자동 활성화)';
+      ? ("연결됨 · " + esc(ollama.recommended || "") + (ollama.vision_model ? " (화면 이해 비전 AI 활성)" : "") + " · 총 " + (ollama.models || []).length + "개 모델")
+      : '미연결 (없어도 기본 추천 동작 · <a href="https://ollama.com" target="_blank">Ollama + qwen2.5vl:3b</a> 설치 시 화면·자막 동시 이해)';
     box.innerHTML =
       '<div class="spec">' +
-        "<div>학습 상태</div><div>" + (L.active ? "자동 적용 중 (표본 " + (L.pairs || 0) + "쌍 · 프로젝트 " + (L.projects || 0) + "개" + (L.audio_proto_samples ? " · 소리 취향 " + L.audio_proto_samples + "건" : "") + ")" : "분석·내보내기 시 자동 학습 대기 (현재 선택 쌍 " + (L.available_pairs || 0) + "개)") + "</div>" +
+        "<div>학습 상태</div><div>" + (L.active ? "자동 적용 중 (표본 " + (L.pairs || 0) + "쌍 · 프로젝트 " + (L.projects || 0) + "개" + (L.audio_proto_samples ? " · 소리 취향 " + L.audio_proto_samples + "건" : "") + (L.visual_proto_samples ? " · 화면 취향 " + L.visual_proto_samples + "건" : "") + ")" : "분석·내보내기 시 자동 학습 대기 (현재 선택 쌍 " + (L.available_pairs || 0) + "개)") + "</div>" +
         "<div>신호 가중치</div><div>소리 " + (w.audio || 1) + " · 말 " + (w.speech || 1) + " · 채팅 " + (w.chat || 1.2) + " · 후원 " + (w.donation || 1.5) + "</div>" +
         "<div>컷 호흡</div><div>" + esc(boundTxt) + "</div>" +
         "<div>로컬 LLM</div><div>" + llmTxt + "</div>" +
@@ -1260,7 +1260,13 @@
           opt("on", "항상 켜기 (232KB 모델)", pr.vision_ai) +
           opt("off", "끄기 (가운데 고정)", pr.vision_ai) + "</select></div>" +
       "</div>" +
-      '<div class="field"><label>쇼츠 최대 길이 (초)</label><input class="input" id="l-maxs" type="number" min="15" max="59" value="' + esc(pr.max_short_sec || 59) + '"></div>' +
+      '<div class="grid2">' +
+        '<div class="field"><label>시각 의미 AI (CLIP 84MB · 화면 취향·다양성)</label><select class="input" id="l-clipai">' +
+          opt("auto", "자동 (모든 PC 최대 성능 ON)", pr.clip_ai) +
+          opt("on", "항상 켜기 (84MB MIT 모델)", pr.clip_ai) +
+          opt("off", "끄기", pr.clip_ai) + "</select></div>" +
+        '<div class="field"><label>쇼츠 최대 길이 (초)</label><input class="input" id="l-maxs" type="number" min="15" max="59" value="' + esc(pr.max_short_sec || 59) + '"></div>' +
+      "</div>" +
       '<div class="inline mt-s">' +
         '<label class="check small"><input type="checkbox" id="l-bgm"' + (pr.bgm_penalty ? " checked" : "") + "> BGM 저작권 구간 감점</label>" +
         '<label class="check small"><input type="checkbox" id="l-laugh"' + (pr.laugh_boost ? " checked" : "") + "> 웃음·환호 가점</label>" +
@@ -1289,6 +1295,7 @@
           note: note,
           audio_ai: $("#l-aiai").value,
           vision_ai: $("#l-visai").value,
+          clip_ai: $("#l-clipai").value,
           bgm_penalty: $("#l-bgm").checked,
           laugh_boost: $("#l-laugh").checked,
           diversity: $("#l-div").checked

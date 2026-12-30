@@ -16,6 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import clip_ai
 from .aspects import log
 from .hardware import NO_WINDOW, ffmpeg_path
 from .paths import MODEL_DIR
@@ -213,12 +214,14 @@ def analyze_candidates(
     src_w: int,
     src_h: int,
     use_face: bool = True,
+    use_clip: bool = True,
     max_frames: int = 6,
-) -> tuple[list[dict], bool]:
-    """각 후보 구간의 화면 움직임(motion)과 얼굴 중심 기반 crop_x 를 계산합니다."""
+) -> tuple[list[dict], bool, bool]:
+    """각 후보 구간의 화면 움직임(motion), 얼굴 중심 crop_x (YuNet), 시각 의미 임베딩·장면 전환(CLIP)을 한 번에 계산합니다."""
     if not candidates or not video_path or not Path(video_path).is_file():
-        return [], False
+        return [], False, False
     sess = _load_session(auto_download=True) if (use_face and src_w > src_h) else None
+    clip_sess = clip_ai._load_session(auto_download=True) if use_clip else None
     out: list[dict] = []
     for c in candidates:
         frames = sample_frames_bgr(video_path, float(c["start"]), float(c["end"]), max_frames=max_frames)
@@ -230,12 +233,27 @@ def analyze_candidates(
             for f in frames:
                 faces = detect_faces_bgr(f, session=sess)
                 if faces:
-                    # 화면에서 가장 크고 신뢰도 높은 얼굴(주 화자/캠) 기준
                     best = max(faces, key=lambda d: d["area"] * d["score"])
                     cxs.append(best["cx"])
             face_hits = len(cxs)
             if cxs:
                 med_cx = float(np.median(cxs))
                 crop_x = face_x_to_crop_x(med_cx, src_w, src_h)
-        out.append({"motion": mot, "crop_x": crop_x, "face_hits": face_hits})
-    return out, sess is not None
+        clip_emb = None
+        sem_change = 0.0
+        if clip_sess is not None and frames:
+            try:
+                cr = clip_ai.encode_frames(frames[:4], session=clip_sess)
+                if cr:
+                    clip_emb = cr["embedding"]
+                    sem_change = cr["semantic_change"]
+            except Exception as e:
+                log.info("CLIP 프레임 인코딩 건너뜀: %s", e)
+        out.append({
+            "motion": mot,
+            "crop_x": crop_x,
+            "face_hits": face_hits,
+            "clip_emb": clip_emb,
+            "semantic_change": sem_change,
+        })
+    return out, sess is not None, clip_sess is not None

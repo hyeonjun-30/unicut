@@ -132,28 +132,52 @@ def clean_lines(lines: list, a: float, b: float) -> list[dict]:
     return sorted(out, key=lambda x: x["start"])
 
 
+def _trim_title_words(text: str, max_len: int) -> str:
+    """단어 중간에서 뚝 끊기지 않도록 어절 단위로 제목 길이를 맞춥니다."""
+    t = re.sub(r"\s+", " ", (text or "").strip())
+    if len(t) <= max_len:
+        return t
+    # 문장 부호로 먼저 자를 수 있으면 자연스러운 완결 절을 선택
+    for sep in ("!", "?", ".", ","):
+        idx = t.find(sep)
+        if 4 <= idx < max_len:
+            return t[: idx + 1].strip()
+    words = t.split()
+    acc = ""
+    for w in words:
+        cand = (acc + " " + w).strip() if acc else w
+        if len(cand) > max_len - 1:
+            break
+        acc = cand
+    if len(acc) >= 4:
+        return acc.rstrip(" ,.") + "…"
+    return t[: max_len - 1].rstrip() + "…"
+
+
 def auto_title(cand: dict, lines: list[dict], max_len: int = 22) -> str:
     """쇼츠 상단 제목 띠용 짧은 후킹 제목을 자동 추천합니다 (윈도우 폰트 깨짐 방지를 위해 이모지 미사용)."""
     existing = (cand.get("title") or "").strip()
     if existing:
-        return existing[:max_len]
+        return _trim_title_words(existing, max_len)
     peak = float(cand.get("peak", 0))
     best_text, best_sc = "", -1.0
     for ln in lines or []:
-        txt = (ln.get("text") or "").strip()
-        if len(txt) < 3:
+        txt = re.sub(r"\s+", " ", (ln.get("text") or "").strip())
+        if len(txt) < 4:
             continue
         mid = (float(ln["start"]) + float(ln["end"])) * 0.5
         sc = 1.0 / (1.0 + abs(mid - peak) * 0.15)
         if any(is_power_word(tok) for tok in txt.split()):
             sc += 1.2
-        if 6 <= len(txt) <= max_len:
-            sc += 0.4
+        # 한 줄에 깔끔히 들어오는 완결된 짧은 문장을 강하게 우대
+        if 5 <= len(txt) <= max_len:
+            sc += 0.9
+        if txt.endswith(("!", "?", "요", "다", "야", "지", "네", "죠")):
+            sc += 0.35
         if sc > best_sc:
             best_sc, best_text = sc, txt
     if best_text:
-        t = re.sub(r"\s+", " ", best_text).strip()
-        return t if len(t) <= max_len else t[: max_len - 1].rstrip() + "…"
+        return _trim_title_words(best_text, max_len)
 
     reasons = cand.get("reasons") or {}
     if reasons.get("laugh", 0) >= 0.35:

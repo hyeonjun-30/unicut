@@ -20,7 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import analyze, audio_ai, captions, db, export_xml, fetcher, hardware, importers, learner, render, transcribe, vision_ai
+from . import analyze, audio_ai, captions, clip_ai, db, export_xml, fetcher, hardware, importers, learner, llm, render, transcribe, vision_ai
 from .aspects import Cancelled, UnicutError, file_must_exist, log, stage
 from .media import browser_can_play, probe, run_ffmpeg
 from .paths import DOWNLOAD_DIR, OUTPUT_DIR, WORK_DIR
@@ -202,13 +202,40 @@ def s_speech_full(ctx: Ctx):
 @stage("채팅·후원 읽기")
 def s_events(ctx: Ctx):
     dur = ctx.project["duration"]
+    # 채팅 파일이 비어 있으면 1) 영상 옆 동반 채팅 파일 자동 탐지 → 2) 킥 VOD 공개 API 자동 수집 시도
+    chat_p = ctx.project.get("chat_path")
+    if not chat_p:
+        comp = fetcher.find_companion_chat(ctx.project.get("video_path"))
+        if comp:
+            chat_p = comp
+            db.update_project(ctx.pid, chat_path=comp)
+            ctx.project["chat_path"] = comp
+            log.info("동반 채팅 파일 자동 감지: %s", comp)
+        else:
+            kick_cache = ctx.path("kick_chat.json")
+            uuid = fetcher.extract_kick_uuid(ctx.project.get("source_url")) or fetcher.extract_kick_uuid(ctx.project.get("video_path"))
+            if uuid:
+                if kick_cache.exists() and kick_cache.stat().st_size > 10:
+                    chat_p = str(kick_cache)
+                else:
+                    got = fetcher.fetch_kick_chat(uuid, kick_cache, should_stop=ctx.should_stop)
+                    if got:
+                        chat_p = str(got)
     for key, label, name in (("chat_path", "채팅", "chat.json"), ("donation_path", "후원", "donations.json")):
-        p = ctx.project.get(key)
+        p = chat_p if key == "chat_path" else ctx.project.get(key)
         target = ctx.path(name)
         if p:
-            ev = importers.load_events(p, ctx.project.get("started_at"), dur, label)
-            write_json(target, ev)
-            log.info("%s %d건 읽음", label, len(ev))
+            try:
+                ev = importers.load_events(p, ctx.project.get("started_at"), dur, label)
+                write_json(target, ev)
+                log.info("%s %d건 읽음", label, len(ev))
+            except Exception as e:
+                # 자동 수집한 채팅이 실패해도 수동 지정이 아니면 분석을 멈추지 않음
+                if key == "chat_path" and not ctx.project.get("chat_path"):
+                    log.info("자동 킥 채팅 읽기 건너뜀: %s", e)
+                    target.unlink(missing_ok=True)
+                else:
+                    raise
         else:
             target.unlink(missing_ok=True)
 
@@ -336,32 +363,58 @@ def s_score(ctx: Ctx):
             if emb_map:
                 np.savez_compressed(ctx.path("audio_emb.npz"), **emb_map)
 
-    # 2) YuNet 얼굴 자동 추적 + 화면 움직임 AI — 최악 사양(Tier 0)부터 기본 ON
+    # 2) YuNet 얼굴 자동 추적 + 화면 움직임 + CLIP ViT-B/32 시각 의미 AI — 최악 사양(Tier 0)부터 기본 ON
+    want_clip = prefs.get("clip_ai", "auto") != "off"
     vision_ai_used = False
+    clip_ai_used = False
+    clip_embs_by_id: dict[int, np.ndarray] = {}
     v_path = ctx.project.get("video_path") or ""
-    if want_vis and items and v_path:
-        vis_res, face_used = vision_ai.analyze_candidates(
+    if (want_vis or want_clip) and items and v_path:
+        vis_res, face_used, clip_ai_used = vision_ai.analyze_candidates(
             v_path, items, int(ctx.project.get("width") or 0), int(ctx.project.get("height") or 0),
-            use_face=True, max_frames=6,
+            use_face=want_vis, use_clip=want_clip, max_frames=6,
         )
         vision_ai_used = bool(vis_res)
+        vis_proto = learner.load_visual_prototype() if clip_ai_used else None
+        vis_emb_map: dict[str, np.ndarray] = {}
         for it, vr in zip(items, vis_res):
-            if vr["motion"] >= 0.15:
-                it["reasons"]["visual"] = vr["motion"]
-                it["score"] = round(float(it["score"]) * (1.0 + 0.10 * vr["motion"]), 4)
-            if it["kind"] == "short" and vr["crop_x"] is not None:
+            v_score = max(vr["motion"], vr["semantic_change"])
+            if v_score >= 0.15:
+                it["reasons"]["visual"] = round(v_score, 3)
+                # 장면 의미 급변(CLIP) + 움직임 결합 가점
+                it["score"] = round(float(it["score"]) * (1.0 + 0.08 * vr["motion"] + 0.10 * vr["semantic_change"]), 4)
+            if vr.get("clip_emb") is not None:
+                clip_embs_by_id[id(it)] = vr["clip_emb"]
+                vis_emb_map[f"k_{it['kind']}_{int(round(float(it['peak'])))}"] = vr["clip_emb"]
+                if vis_proto is not None:
+                    vsim = max(0.0, clip_ai.cosine_sim(vr["clip_emb"], vis_proto))
+                    if vsim >= 0.25:
+                        it["reasons"]["taste"] = round(max(float(it["reasons"].get("taste", 0)), vsim), 3)
+                        it["score"] = round(float(it["score"]) * (1.0 + 0.10 * vsim), 4)
+            if want_vis and it["kind"] == "short" and vr["crop_x"] is not None:
                 it["crop_x"] = vr["crop_x"]
                 it["reasons"]["face_crop"] = 1
             else:
                 it.setdefault("crop_x", 0.5)
+        if vis_emb_map:
+            np.savez_compressed(ctx.path("visual_emb.npz"), **vis_emb_map)
     else:
         for it in items:
             it["crop_x"] = 0.5
 
-    # AI 정밀 채점 후 종류별 상위 count 개 확정 및 순위·기본 '넣기' 부여
+    # 3) AI '재미 심사위원' — 대사 밀도·환각·단순 후원/전파 멘트 탈락 & 티키타카·에피소드 우대 (+ 로컬 Ollama LLM 연동)
+    fun_llm_used = False
+    if items and segs:
+        fun_llm_used = llm.judge_candidates(items, segs, corr)
+
+    # AI 정밀 채점 후 종류별 상위 count 개 확정 (CLIP 임베딩이 있으면 시각 MMR 다양성 적용)
     reordered = []
     for kind in ("short", "highlight"):
-        grp = sorted([x for x in items if x["kind"] == kind], key=lambda x: -x["score"])[: shapes[kind]["count"]]
+        grp_all = sorted([x for x in items if x["kind"] == kind], key=lambda x: -x["score"])
+        if div and clip_embs_by_id:
+            grp = clip_ai.visual_mmr_rerank(grp_all, clip_embs_by_id, shapes[kind]["count"])
+        else:
+            grp = grp_all[: shapes[kind]["count"]]
         pick_n = shapes[kind]["pick"]
         for rk, x in enumerate(grp, 1):
             x["rank"] = rk
@@ -372,7 +425,8 @@ def s_score(ctx: Ctx):
     for it in items:
         it.setdefault("crop_x", 0.5)
         it["text"] = captions.apply_corrections(it["text"], corr)
-        it["title"] = captions.auto_title(it, captions.lines_for(it, segs, corr))
+        if not (it.get("title") or "").strip():
+            it["title"] = captions.auto_title(it, captions.lines_for(it, segs, corr))
     db.replace_candidates(ctx.pid, items)
 
     def down(x):  # 화면의 타임라인용 — 10초에 하나씩
@@ -384,7 +438,8 @@ def s_score(ctx: Ctx):
         "speech_mode": mode, "windows": read_json(ctx.path("windows.json"), []) if mode == "fast" else [],
         "weights": weights, "chat_lead": list(lead) if lead else list(analyze.DEFAULT_CHAT_LEAD),
         "chat_lead_auto": lead is not None, "ai_tier": ctx.profile.ai_tier,
-        "audio_ai_used": audio_ai_used, "vision_ai_used": vision_ai_used,
+        "audio_ai_used": audio_ai_used, "vision_ai_used": vision_ai_used, "clip_ai_used": clip_ai_used,
+        "fun_llm_used": fun_llm_used,
     })
     if not items:
         raise UnicutError("하이라이트 후보를 찾지 못했습니다.", "영상이 너무 짧거나(1분 이하) 소리가 거의 없습니다.")
@@ -403,7 +458,7 @@ def reuse_previous(ctx: Ctx):
     except OSError:
         return
     if ctx.payload.get("force") or read_json(fp_file) != now_fp:
-        for name in ("audio.wav", "loud.npy", "audio_feat.npz", "vad_spans.json", "audio_emb.npz",
+        for name in ("audio.wav", "loud.npy", "audio_feat.npz", "vad_spans.json", "audio_emb.npz", "visual_emb.npz",
                      "transcript.json", "transcript_meta.json", "preview.mp4", "probe.json"):
             ctx.path(name).unlink(missing_ok=True)
         write_json(fp_file, now_fp)
@@ -493,7 +548,7 @@ def run_render(ctx: Ctx):
     short_layout = str(ctx.payload.get("short_layout") or "blur")
     short_title_bar = bool(ctx.payload.get("short_title_bar", True))
     short_hook = bool(ctx.payload.get("short_hook", False))
-    short_jumpcut = bool(ctx.payload.get("short_jumpcut", False))
+    short_jumpcut = bool(ctx.payload.get("short_jumpcut", True))
     short_color = str(ctx.payload.get("short_color") or "warm")
     short_zoom = bool(ctx.payload.get("short_zoom", False))
     short_callout = bool(ctx.payload.get("short_callout", True))

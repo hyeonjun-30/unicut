@@ -35,7 +35,7 @@ WEIGHTS = {"audio": 1.0, "speech": 1.0, "chat": 1.2, "donation": 1.5}
 DEFAULT_CHAT_LEAD = (3, 10)
 LABELS = {
     "audio": "소리", "speech": "말", "chat": "채팅", "donation": "후원",
-    "laugh": "웃음", "excite": "환호", "visual": "화면", "taste": "취향",
+    "laugh": "웃음", "excite": "환호", "visual": "화면", "taste": "취향", "fun": "재미",
 }
 
 
@@ -396,20 +396,71 @@ def combine(sig: dict[str, np.ndarray], weights: dict[str, float] | None = None)
 # ---------- 구간 고르기 ----------
 SHAPES = {
     # 봉우리 앞뒤로 몇 초, 최소·최대 길이, 봉우리 사이 최소 간격, 최대 몇 개
-    "short": {"before": 22, "after": 13, "min": 15, "max": 59, "gap": 60, "count": 15, "pick": 5},
-    "highlight": {"before": 35, "after": 25, "min": 30, "max": 90, "gap": 90, "count": 12, "pick": 8},
+    # 쇼츠는 앞 여백을 11초로 줄여 지루한 도입부 없이 핵심 바로 앞에서 시작하게 합니다.
+    "short": {"before": 11, "after": 15, "min": 15, "max": 59, "gap": 60, "count": 15, "pick": 5},
+    "highlight": {"before": 30, "after": 25, "min": 30, "max": 90, "gap": 90, "count": 12, "pick": 8},
 }
 
 
-def snap(t: float, segments: list[dict], direction: str, limit: float = 4.0) -> float:
-    """문장 중간에서 잘리지 않게, 가까운 문장 시작(앞쪽)·끝(뒤쪽)에 붙입니다."""
-    best = t
-    for s in segments:
-        if direction == "start" and s["start"] <= t <= s["end"] and t - s["start"] <= limit:
-            best = s["start"] - 0.2
-        if direction == "end" and s["start"] <= t <= s["end"] and s["end"] - t <= limit:
-            best = s["end"] + 0.3
-    return best
+def snap(t: float, segments: list[dict], direction: str, limit: float = 6.0) -> float:
+    """문장 중간에서 잘리지 않고, 맨 앞/뒤에 긴 빈 정적(멍 때림)도 남지 않게 발화 경계에 붙입니다."""
+    if not segments:
+        return t
+    if direction == "start":
+        # 1) t 가 문장 중간에 걸쳤으면 그 문장 시작(또는 너무 길면 다음 문장 시작)으로 스냅
+        for idx, s in enumerate(segments):
+            if s["start"] <= t <= s["end"]:
+                if t - s["start"] <= limit:
+                    return max(0.0, s["start"] - 0.25)
+                if idx + 1 < len(segments) and segments[idx + 1]["start"] - t <= limit:
+                    return max(0.0, segments[idx + 1]["start"] - 0.25)
+                return t
+        # 2) t 가 무음(문장 사이)이면, 바로 뒤 첫 문장이 1.2초 이상 떨어져 있을 때 앞 정적을 당겨 제거
+        nxt = next((s for s in segments if s["start"] > t), None)
+        if nxt is not None and 1.2 <= (nxt["start"] - t) <= max(limit, 8.0):
+            return max(0.0, nxt["start"] - 0.35)
+        return t
+
+    if direction == "end":
+        # 1) t 가 문장 중간에 걸쳤으면 그 문장 끝까지 자연스럽게 마무리
+        for s in segments:
+            if s["start"] <= t <= s["end"]:
+                if s["end"] - t <= limit:
+                    return s["end"] + 0.35
+                return t
+        # 2) t 가 무음이고 직전 문장 끝보다 1.8초 이상 늘어졌으면 뒷공백 정리
+        prev = None
+        for s in segments:
+            if s["end"] <= t:
+                prev = s
+            else:
+                break
+        if prev is not None and 1.8 <= (t - prev["end"]) <= limit:
+            return prev["end"] + 0.45
+        return t
+
+    return t
+
+
+def _trim_leading_dead_air(a: float, b: float, snap_src: list[dict], duration: float,
+                           min_dur: float, max_dur: float) -> tuple[float, float]:
+    """클립 시작 직후 1.5초 넘게 아무 말 없는 빈 정적이 있으면 첫 발화 직전으로 시작점을 당깁니다."""
+    if not snap_src:
+        return a, b
+    first = next((s for s in snap_src if s["end"] > a + 0.3 and s["start"] < b - 2.0), None)
+    if first is None:
+        return a, b
+    lead_gap = first["start"] - a
+    if lead_gap >= 1.5:
+        new_a = max(0.0, first["start"] - 0.35)
+        new_b = b
+        if new_b - new_a < min_dur:
+            new_b = min(duration, new_a + min_dur)
+        if new_b - new_a > max_dur:
+            new_b = new_a + max_dur
+        if new_b - new_a >= min_dur * 0.85:
+            return new_a, new_b
+    return a, b
 
 
 def text_between(segments: list[dict], a: float, b: float, limit: int = 220) -> str:
@@ -483,21 +534,39 @@ def pick_candidates(score: np.ndarray, sig: dict[str, np.ndarray], duration: flo
         a = max(0.0, p - sh["before"])
         b = min(duration, p + sh["after"])
         if snap_src:
-            a, b = max(0.0, snap(a, snap_src, "start")), min(duration, snap(b, snap_src, "end"))
+            a = max(0.0, snap(a, snap_src, "start"))
+            b = min(duration, snap(b, snap_src, "end"))
+            a, b = _trim_leading_dead_air(a, b, snap_src, duration, sh["min"], sh["max"])
         if b - a > sh["max"]:
-            a = max(0.0, p - sh["max"] * 0.6)
+            a = max(0.0, p - sh["max"] * 0.45)
             b = min(duration, a + sh["max"])
+            if snap_src:
+                a = max(0.0, snap(a, snap_src, "start"))
+                b = min(duration, snap(b, snap_src, "end"))
         if b - a < sh["min"]:
             b = min(duration, a + sh["min"])
             a = max(0.0, b - sh["min"])
         lo, hi = max(0, p - 8), min(n, p + 4)
         reasons = {k: round(float(v[lo:hi].mean()), 3) for k, v in sig.items()}
+        sc = float(score[p])
+        # 채팅/후원이 없는 방송에서 발화 기록이 존재하는데도 구간 내 실제 말이 전무하면(거리 소음·오토바이 등) 감점
+        if snap_src and "chat" not in sig and "donation" not in sig:
+            spoken = sum(max(0.0, min(b, s["end"]) - max(a, s["start"])) for s in snap_src
+                         if s["end"] > a and s["start"] < b)
+            if spoken < 1.5:
+                sc *= 0.45
         out.append({
             "kind": kind, "rank": rank, "peak": float(p), "start": round(a, 2), "end": round(b, 2),
-            "score": round(float(score[p]), 4), "reasons": reasons,
+            "score": round(sc, 4), "reasons": reasons,
             "text": text_between(segments or [], a, b),
             "picked": 1 if rank <= sh["pick"] else 0,
         })
+    # 순수 소음 감점으로 순위가 바뀔 수 있으므로 extra<=1(최종 선택)일 때 점수순 재정렬
+    if extra <= 1 and len(out) > 1 and snap_src and "chat" not in sig and "donation" not in sig:
+        out.sort(key=lambda c: -c["score"])
+        for idx, c in enumerate(out, 1):
+            c["rank"] = idx
+            c["picked"] = 1 if idx <= sh["pick"] else 0
     return out
 
 

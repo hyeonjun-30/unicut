@@ -23,6 +23,7 @@ KEYS = ("audio", "speech", "chat", "donation")
 SETTING_KEY = "learned_weights"
 PREFS_KEY = "ai_prefs"
 PROTO_PATH = DATA_DIR / "taste_proto.npy"
+VISUAL_PROTO_PATH = DATA_DIR / "visual_proto.npy"
 
 MIN_PAIRS = 5          # 이 미만이면 학습을 켜지 않고 기본 가중치 유지
 FULL_TRUST_PAIRS = 40  # 이 이상이면 학습 결과를 100% 반영 (미만이면 기본값과 부드럽게 혼합)
@@ -35,6 +36,7 @@ FULL_TRUST_BOUNDARIES = 15
 DEFAULT_PREFS = {
     "audio_ai": "auto",     # auto(모든 PC 기본 ON) / on / off
     "vision_ai": "auto",    # auto(모든 PC 기본 ON — 얼굴 자동 추적 + 화면 움직임) / on / off
+    "clip_ai": "auto",      # auto(모든 PC 기본 ON — CLIP ViT-B/32 시각 의미 · 화면 취향 학습) / on / off
     "max_short_sec": 59,    # 쇼츠 최대 길이 (15~59초)
     "bgm_penalty": True,    # BGM(저작권 음악) 구간 감점 및 경고
     "laugh_boost": True,    # 웃음·환호 가점
@@ -99,6 +101,8 @@ def get_prefs() -> dict:
         out["audio_ai"] = "auto"
     if out.get("vision_ai") not in ("auto", "on", "off"):
         out["vision_ai"] = "auto"
+    if out.get("clip_ai") not in ("auto", "on", "off"):
+        out["clip_ai"] = "auto"
     return out
 
 
@@ -114,7 +118,7 @@ def set_prefs(changes: dict) -> tuple[dict, dict]:
             if k not in changes:
                 cur[k] = v
                 applied[k] = v
-    for k in ("audio_ai", "vision_ai", "max_short_sec", "bgm_penalty", "laugh_boost", "diversity"):
+    for k in ("audio_ai", "vision_ai", "clip_ai", "max_short_sec", "bgm_penalty", "laugh_boost", "diversity"):
         if k in changes and changes[k] is not None:
             cur[k] = changes[k]
     cur["max_short_sec"] = max(15, min(59, int(cur["max_short_sec"])))
@@ -125,6 +129,8 @@ def set_prefs(changes: dict) -> tuple[dict, dict]:
         cur["audio_ai"] = "auto"
     if cur["vision_ai"] not in ("auto", "on", "off"):
         cur["vision_ai"] = "auto"
+    if cur["clip_ai"] not in ("auto", "on", "off"):
+        cur["clip_ai"] = "auto"
     db.set_setting(PREFS_KEY, cur)
     return cur, applied
 
@@ -235,12 +241,12 @@ def _collect_boundaries_from_db() -> dict[str, list[tuple[float, float]]]:
 
 
 # ---------- 3) 1024차원 오디오 임베딩 취향 프로토타입 (Prototypical) ----------
-def _fit_audio_prototype_from_db() -> int:
-    """YAMNet 임베딩(audio_emb.npz)이 저장된 후보들의 넣기/빼기로 취향 벡터를 만듭니다."""
+def _fit_prototype_from_db(npz_name: str, out_path) -> int:
+    """후보별 임베딩(.npz)과 넣기/빼기로 취향 프로토타입 벡터를 계산합니다 (오디오 1024차원 · CLIP 시각 512차원 공통)."""
     pos_vecs: list[np.ndarray] = []
     neg_vecs: list[np.ndarray] = []
     for p in db.list_projects():
-        emb_file = WORK_DIR / f"p{p['id']}" / "audio_emb.npz"
+        emb_file = WORK_DIR / f"p{p['id']}" / npz_name
         if not emb_file.exists():
             continue
         try:
@@ -257,21 +263,29 @@ def _fit_audio_prototype_from_db() -> int:
         except Exception:
             continue
     if len(pos_vecs) < 2:
-        PROTO_PATH.unlink(missing_ok=True)
+        out_path.unlink(missing_ok=True)
         return 0
     proto = np.mean(pos_vecs, axis=0)
     if neg_vecs:
         proto = proto - 0.5 * np.mean(neg_vecs, axis=0)
     norm = float(np.linalg.norm(proto))
     if norm < 1e-8:
-        PROTO_PATH.unlink(missing_ok=True)
+        out_path.unlink(missing_ok=True)
         return 0
     proto = (proto / norm).astype(np.float32)
-    PROTO_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp = PROTO_PATH.with_suffix(".tmp.npy")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out_path.with_suffix(".tmp.npy")
     np.save(tmp, proto)
-    tmp.replace(PROTO_PATH)
+    tmp.replace(out_path)
     return len(pos_vecs)
+
+
+def _fit_audio_prototype_from_db() -> int:
+    return _fit_prototype_from_db("audio_emb.npz", PROTO_PATH)
+
+
+def _fit_visual_prototype_from_db() -> int:
+    return _fit_prototype_from_db("visual_emb.npz", VISUAL_PROTO_PATH)
 
 
 def load_audio_prototype() -> np.ndarray | None:
@@ -279,6 +293,15 @@ def load_audio_prototype() -> np.ndarray | None:
         return None
     try:
         return np.load(PROTO_PATH)
+    except Exception:
+        return None
+
+
+def load_visual_prototype() -> np.ndarray | None:
+    if not VISUAL_PROTO_PATH.exists():
+        return None
+    try:
+        return np.load(VISUAL_PROTO_PATH)
     except Exception:
         return None
 
@@ -320,16 +343,18 @@ def fit_from_db(defaults: dict[str, float] | None = None) -> dict:
     weights, meta = fit_pairs(pairs, defaults=base_d)
     boundaries = fit_boundaries(_collect_boundaries_from_db())
     proto_n = _fit_audio_prototype_from_db()
+    vis_proto_n = _fit_visual_prototype_from_db()
     record = {
         "weights": weights,
         "base_weights": base_d,
         "pairs": meta["pairs"],
         "projects": used_projects,
-        "active": meta["active"] or bool(boundaries) or proto_n >= 2,
+        "active": meta["active"] or bool(boundaries) or proto_n >= 2 or vis_proto_n >= 2,
         "trust": meta["trust"],
         "present": meta["present"],
         "boundaries": boundaries,
         "audio_proto_samples": proto_n,
+        "visual_proto_samples": vis_proto_n,
         "updated_at": round(time.time(), 2),
     }
     db.set_setting(SETTING_KEY, record)
@@ -369,4 +394,5 @@ def status(defaults: dict[str, float] | None = None) -> dict:
 def reset(defaults: dict[str, float] | None = None) -> dict:
     db.set_setting(SETTING_KEY, None)
     PROTO_PATH.unlink(missing_ok=True)
+    VISUAL_PROTO_PATH.unlink(missing_ok=True)
     return status(defaults)
