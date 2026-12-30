@@ -102,6 +102,7 @@ unicut/
 ```
 
 ### 문서 / Docs
+- 모의 테스트 · 예상 만족률 · 수익성 리포트: [`docs/REPORT.md`](./docs/REPORT.md)
 - 사용 설명서: [`읽어주세요.txt`](./읽어주세요.txt)
 - 배포 및 자동 업데이트 가이드: [`DESKTOP_RELEASE_GUIDE.md`](./DESKTOP_RELEASE_GUIDE.md)
 - 아키텍처 설계: [`설계.md`](./설계.md)
