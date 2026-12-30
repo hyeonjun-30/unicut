@@ -634,5 +634,12 @@ mtxt = motion_ass.read_text(encoding="utf-8")
 check("경량 모션 그래픽 ASS: 슬라이드 배너(LowerThird) + 구독 아웃트로(Outro)",
       "LowerThird" in mtxt and "LIVE | 호치민 1군" in mtxt and "Outro" in mtxt and "구독" in mtxt)
 
+# ---------- 12단계(v1.1.0): 도입부 후킹 배너 · 피크 쉐이크 · 원클릭 풀코스 ----------
+ih_ass = TMP / "test_intro_hook.ass"
+render.write_ass(ih_ass, rich_demo, vertical=True, style="variety", title="테스트", total_dur=15.0,
+                 intro_hook=render._intro_hook_for({}, [{"text": "반전 충격 실화"}]))
+ihtxt = ih_ass.read_text(encoding="utf-8")
+check("도입부 2초 후킹 배너(IntroHook) ASS 생성", "IntroHook" in ihtxt and "끝까지 보세요" in ihtxt)
+
 print(f"\n실패 {len(fails)}건", fails)
 sys.exit(1 if fails else 0)

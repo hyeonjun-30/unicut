@@ -126,6 +126,15 @@ def _run(model, audio, opt: dict):
         return model.transcribe(audio, **opt2)
 
 
+def _tidy_words(words: list[dict]) -> list[dict]:
+    """문장 첫 단어가 앞쪽 정적까지, 끝 단어가 뒤쪽 정적까지 늘어지는 음성 인식 버릇을 다듬습니다."""
+    if words and words[0]["end"] - words[0]["start"] > 1.2:
+        words[0]["start"] = round(words[0]["end"] - 0.6, 2)
+    if words and words[-1]["end"] - words[-1]["start"] > 1.5:
+        words[-1]["end"] = round(words[-1]["start"] + 0.8, 2)
+    return words
+
+
 def _collect(segments, offset: float, lo: float, hi: float, should_stop, on_seg) -> list[dict]:
     out = []
     for seg in segments:
@@ -143,8 +152,10 @@ def _collect(segments, offset: float, lo: float, hi: float, should_stop, on_seg)
             compression_ratio=float(getattr(seg, "compression_ratio", 1.0) or 1.0),
         ):
             continue
-        words = [{"start": round(w.start + offset, 2), "end": round(w.end + offset, 2), "word": w.word}
-                 for w in (seg.words or [])]
+        words = _tidy_words([{"start": round(w.start + offset, 2), "end": round(w.end + offset, 2), "word": w.word}
+                             for w in (seg.words or [])])
+        if words:
+            s, e = words[0]["start"], words[-1]["end"]
         out.append({"start": round(s, 2), "end": round(e, 2), "text": text, "words": words})
     return out
 
@@ -152,9 +163,19 @@ def _collect(segments, offset: float, lo: float, hi: float, should_stop, on_seg)
 def transcribe(wav_path: str, duration: float, profile: Profile, on_progress: Callable[[float], None],
                should_stop: Callable[[], bool], model=None, hotwords: str = "", lang_mode: str = "ko") -> list[dict]:
     """방송 전체. [{start, end, text, words:[{start,end,word}]}]"""
+    # 파일 경로를 넘기면 새 PyAV 에서 'metadata_errors' 오류로 멈춥니다. 빠른 모드처럼 소리를 직접 읽어 10분씩 넘깁니다.
     model = model or load_model(profile)
-    segments, _info = _run(model, wav_path, _options(profile, hotwords, lang_mode=lang_mode))
-    return _collect(segments, 0.0, 0.0, duration, should_stop, lambda t: on_progress(min(1.0, t / max(duration, 1))))
+    out: list[dict] = []
+    a = 0.0
+    while a < duration:
+        b = min(duration, a + 600.0)
+        audio = read_slice(wav_path, a, b)
+        if len(audio) >= 1600:
+            segments, _info = _run(model, audio, _options(profile, hotwords, lang_mode=lang_mode))
+            out += _collect(segments, a, a, b, should_stop,
+                            lambda t, a=a: on_progress(min(1.0, (a + t) / max(duration, 1))))
+        a = b
+    return out
 
 
 def read_slice(wav_path: str, a: float, b: float) -> np.ndarray:

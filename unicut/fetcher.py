@@ -115,14 +115,57 @@ def started_at(info: dict) -> str | None:
     return None
 
 
+def _list_soop_channel(station: str, limit: int = 20) -> list[dict]:
+    """SOOP 방송국 공개 다시보기 API 로 최신 VOD 목록(제목·조회수·길이·썸네일)을 0.3초 만에 조회합니다."""
+    import json
+    import urllib.request
+
+    url = f"https://chapi.sooplive.co.kr/api/{station}/vods/review?per_page={max(10, limit)}&page=1&orderby=reg_date"
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0", "Referer": "https://www.sooplive.com/"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        data = json.loads(r.read().decode("utf-8"))
+    out = []
+    for it in (data.get("data") or [])[:limit]:
+        tno = it.get("title_no")
+        if not tno:
+            continue
+        ucc = it.get("ucc") or {}
+        dur_ms = int(ucc.get("total_file_duration") or 0)
+        thumb = str(ucc.get("thumb") or "")
+        if thumb.startswith("//"):
+            thumb = "https:" + thumb
+        views = int((it.get("count") or {}).get("read_cnt") or 0)
+        reg = str(it.get("reg_date") or "").replace("T", " ")[:19] or None
+        out.append({
+            "url": f"https://vod.sooplive.com/player/{tno}",
+            "title": str(it.get("title_name") or "제목 없음"),
+            "duration": round(dur_ms / 1000.0) if dur_ms > 0 else None,
+            "started_at": reg,
+            "thumbnail": thumb or None,
+            "views": views,
+        })
+    return out
+
+
 def list_channel(url: str, limit: int = 12) -> list[dict]:
     """채널의 최근 다시보기 목록 (받지는 않음)."""
+    kind, clean_url = classify(url)
+    if kind == "soop_list":
+        m = SOOP_LIST.match(clean_url)
+        if m:
+            try:
+                items = _list_soop_channel(m.group(1), limit=max(limit, 20))
+                if items:
+                    return items[:limit]
+            except Exception as e:
+                log.info("SOOP 공개 목록 API 건너뜀 (yt-dlp 폴백): %s", e)
+
     yt_dlp = _ydl()
     opts = with_impersonate(yt_dlp, {"quiet": True, "skip_download": True, "extract_flat": "in_playlist",
                                      "playlistend": limit, "logger": _Log(), "noprogress": True})
     try:
         with yt_dlp.YoutubeDL(opts) as y:
-            info = y.extract_info(url, download=False)
+            info = y.extract_info(clean_url, download=False)
     except Exception as e:
         raise explain(e)
     out = []
@@ -131,13 +174,14 @@ def list_channel(url: str, limit: int = 12) -> list[dict]:
             continue
         u = en.get("url") or en.get("webpage_url") or ""
         try:
-            kind, u = classify(u)
+            k2, u = classify(u)
         except UnicutError:
             continue
-        if kind not in ("kick_vod", "soop_vod"):
+        if k2 not in ("kick_vod", "soop_vod", "youtube_vod"):
             continue
         out.append({"url": u, "title": en.get("title") or "제목 없음", "duration": en.get("duration"),
-                    "started_at": started_at(en), "thumbnail": en.get("thumbnail")})
+                    "started_at": started_at(en), "thumbnail": en.get("thumbnail"),
+                    "views": int(en.get("view_count") or 0)})
     return out
 
 
@@ -218,10 +262,19 @@ def download(url: str, out_dir: Path, on_progress: Callable[[float], None], shou
             "ffmpeg_location": str(Path(ffmpeg_path()).parent),
         }
         opts = with_impersonate(yt_dlp, opts)
+        # SOOP 멀티파트 VOD 는 모든 파트의 webpage_url 이 같아 재추출 시 1부만 N번 반복될 수 있습니다.
+        # 이미 추출된 파트(url 또는 formats 보유)는 process_ie_result 로 직접 받아 중복·재요청을 원천 차단합니다.
+        has_direct = bool(en.get("url") or en.get("formats"))
         src = en.get("webpage_url") or en.get("url") or url
+        if total_parts > 1 and not has_direct:
+            src = url
+            opts["playlist_items"] = str(i + 1)
         try:
             with yt_dlp.YoutubeDL(opts) as y:
-                got = y.extract_info(src, download=True)
+                if total_parts > 1 and has_direct:
+                    got = y.process_ie_result(dict(en), download=True)
+                else:
+                    got = y.extract_info(src, download=True)
                 p = Path(y.prepare_filename(got)).with_suffix(".mp4")
                 if not p.exists():
                     p = next(iter(sorted(out_dir.glob(target.name + ".*"))), p)

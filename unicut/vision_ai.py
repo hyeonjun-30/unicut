@@ -257,3 +257,71 @@ def analyze_candidates(
             "semantic_change": sem_change,
         })
     return out, sess is not None, clip_sess is not None
+
+
+# ---------- 얼굴 따라가기 (시간에 따라 움직이는 crop_x) ----------
+TRACK_FPS = 2.5
+
+
+def face_track(video_path: str, start: float, end: float, src_w: int, src_h: int) -> list[tuple[float, float]]:
+    """구간 안에서 얼굴을 0.4초마다 찾아 [(구간 시작부터 초, crop_x)] 로 돌려줍니다. 얼굴이 거의 없으면 빈 목록."""
+    if src_w <= src_h or not Path(video_path).is_file():
+        return []
+    sess = _load_session(auto_download=True)
+    if sess is None:
+        return []
+    size = INPUT_SIZE
+    cmd = [
+        ffmpeg_path(), "-hide_banner", "-loglevel", "error", "-ss", f"{max(0.0, start):.2f}", "-t", f"{end - start:.2f}",
+        "-i", str(Path(video_path).resolve()), "-an", "-vf",
+        f"fps={TRACK_FPS},scale={size}:{size}:force_original_aspect_ratio=decrease,pad={size}:{size}:(ow-iw)/2:(oh-ih)/2:color=black",
+        "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1",
+    ]
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
+    raw: list[tuple[float, float] | None] = []   # (cx, 얼굴 높이)
+    prev = None
+    try:
+        while True:  # 한 장씩만 메모리에 올립니다
+            buf = p.stdout.read(size * size * 3)  # type: ignore[union-attr]
+            if len(buf) < size * size * 3:
+                break
+            faces = detect_faces_bgr(np.frombuffer(buf, np.uint8).reshape(size, size, 3), session=sess)
+            faces = [f for f in faces if f["h"] >= 36]   # 멀리 있는 행인은 무시
+            if not faces:
+                raw.append(None)
+                continue
+            # 크고 확실한 얼굴 우선, 조금 전 위치에서 가까우면 가산 (사람 사이를 왔다 갔다 하지 않게)
+            best = max(faces, key=lambda f: f["area"] * f["score"] * (1.6 if prev is not None and abs(f["cx"] - prev) < 0.12 else 1.0))
+            prev = best["cx"]
+            raw.append((best["cx"], best["h"]))
+    finally:
+        p.kill()
+        p.wait()
+    return smooth_track([None if r is None else face_x_to_crop_x(r[0], src_w, src_h) for r in raw])
+
+
+def smooth_track(xs: list[float | None], fps: float = TRACK_FPS) -> list[tuple[float, float]]:
+    """빈 곳을 메우고, 튀는 값을 지우고, 부드럽게 다듬은 뒤 꺾이는 점만 남깁니다."""
+    known = [i for i, x in enumerate(xs) if x is not None]
+    if len(known) < max(2, len(xs) * 0.15):
+        return []
+    v = np.interp(np.arange(len(xs)), known, [xs[i] for i in known])
+    pad = np.pad(v, 1, mode="edge")
+    v = np.median(np.stack([pad[:-2], pad[1:-1], pad[2:]]), axis=0)
+    for _ in range(2):  # 앞뒤로 한 번씩 → 늦게 따라가는 느낌 없이 부드럽게
+        for i in range(1, len(v)):
+            v[i] = 0.45 * v[i] + 0.55 * v[i - 1]
+        v = v[::-1].copy()
+    pts = [(i / fps, float(x)) for i, x in enumerate(v)]
+    return [(round(t, 2), round(x, 3)) for t, x in _simplify(pts, 0.025)]
+
+
+def _simplify(pts: list[tuple[float, float]], eps: float) -> list[tuple[float, float]]:
+    if len(pts) < 3:
+        return pts
+    (t0, x0), (t1, x1) = pts[0], pts[-1]
+    d = [abs(x - (x0 + (x1 - x0) * (t - t0) / (t1 - t0))) for t, x in pts]
+    k = int(np.argmax(d))
+    if d[k] <= eps:
+        return [pts[0], pts[-1]]
+    return _simplify(pts[: k + 1], eps)[:-1] + _simplify(pts[k:], eps)

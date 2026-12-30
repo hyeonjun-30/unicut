@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import time
+import wave
 from pathlib import Path
 
 import numpy as np
@@ -163,9 +164,13 @@ def s_preview(ctx: Ctx):
 def s_audio(ctx: Ctx):
     out = ctx.path("audio.wav")
     tmp = ctx.path("audio.tmp.wav")
-    run_ffmpeg(["-i", str(Path(ctx.project["video_path"]).resolve()), "-vn", "-ac", "1", "-ar", "16000",
+    # 숲·킥 영상은 소리가 화면보다 늦게 시작하거나 중간이 비어 있을 때가 있습니다. 그대로 뽑으면 빈 만큼 당겨져서
+    # 자막이 통째로 어긋납니다(실측 1.21초). 빈 곳을 무음으로 채워 영상 시각과 똑같이 맞춥니다.
+    run_ffmpeg(["-i", str(Path(ctx.project["video_path"]).resolve()), "-vn",
+                "-af", "aresample=async=1:min_hard_comp=0.05:first_pts=0", "-ac", "1", "-ar", "16000",
                 "-c:a", "pcm_s16le", "-f", "wav", str(tmp)],
                ctx.project["duration"], ctx.progress, ctx.should_stop, what="소리 꺼내기")
+    write_json(ctx.path("audio_sync.json"), {"v": 1})
     tmp.replace(out)  # 다 끝난 뒤에만 이름을 바꿔서, 중간에 끊긴 파일을 완성본으로 착각하지 않게
 
 
@@ -451,6 +456,24 @@ def fingerprint(path: str) -> dict:
     return {"path": str(Path(path).resolve()), "size": st.st_size, "mtime": int(st.st_mtime)}
 
 
+def drop_unsynced_audio(ctx: Ctx):
+    """예전 버전이 만든, 영상보다 짧은 소리 파일(자막이 밀리던 원인)은 버리고 새로 뽑습니다."""
+    wav, info = ctx.path("audio.wav"), read_json(ctx.path("probe.json"))
+    if not wav.exists() or not info or ctx.path("audio_sync.json").exists():
+        return
+    try:
+        with wave.open(str(wav), "rb") as w:
+            gap = float(info["duration"]) - w.getnframes() / w.getframerate()
+    except (wave.Error, EOFError, OSError, KeyError):
+        gap = 99.0
+    if abs(gap) < 0.25:
+        return
+    log.info("소리 파일이 영상과 %.2f초 어긋나 있어 다시 뽑습니다.", gap)
+    for name in ("audio.wav", "loud.npy", "audio_feat.npz", "vad_spans.json", "audio_emb.npz",
+                 "transcript.json", "transcript_meta.json", "windows.json"):
+        ctx.path(name).unlink(missing_ok=True)
+
+
 def reuse_previous(ctx: Ctx):
     """같은 영상을 다시 분석할 때(키워드·채팅 파일만 바꾼 경우) 무거운 단계는 건너뜁니다."""
     fp_file = ctx.path("source.json")
@@ -464,6 +487,7 @@ def reuse_previous(ctx: Ctx):
             ctx.path(name).unlink(missing_ok=True)
         write_json(fp_file, now_fp)
         return
+    drop_unsynced_audio(ctx)
     for key, name in (("probe", "probe.json"), ("audio", "audio.wav"), ("loud", "loud.npy")):
         if ctx.path(name).exists() and key not in ctx.done:
             ctx.done.append(key)
@@ -509,6 +533,14 @@ def run_analyze(ctx: Ctx):
         step(ctx, "speech_fast", "후보 구간만 말 알아듣기", s_speech_fast)
     step(ctx, "score", "하이라이트 고르기", s_score)
     db.update_project(ctx.pid, status="ready")
+    if ctx.payload.get("auto_render"):
+        log.info("원클릭 풀코스: 상위 쇼츠 + 시네마 썸네일 자동 내보내기 대기열 등록")
+        db.enqueue(ctx.pid, "render", {
+            "shorts": True, "highlight": False, "subtitles_short": True,
+            "short_style": "variety", "short_layout": "crop", "short_font": "blackhansans",
+            "short_color": "warm", "short_title_bar": True, "short_callout": True,
+            "short_zoom": True, "short_sfx": True, "short_jumpcut": True, "thumbnails": True,
+        })
 
 
 # ---------------------------------------------------------------------------
@@ -657,7 +689,8 @@ def run_download(ctx: Ctx):
     step(ctx, "download", "다시보기 받기", get)
     db.update_project(ctx.pid, status="new")
     db.enqueue(ctx.pid, "analyze", {"speech_mode": ctx.payload.get("speech_mode", "auto"),
-                                    "lang_mode": ctx.payload.get("lang_mode", "ko")})
+                                    "lang_mode": ctx.payload.get("lang_mode", "ko"),
+                                    "auto_render": bool(ctx.payload.get("auto_render", False))})
 
 
 def run_job(job: dict) -> None:

@@ -21,7 +21,7 @@ import shutil
 from pathlib import Path
 from typing import Callable
 
-from . import assets, sfx
+from . import assets, sfx, vision_ai
 from .captions import (
     auto_title,
     is_power_word,
@@ -120,9 +120,12 @@ def _format_words_line(words: list[dict], active_idx: int, style: str, first_sli
 
 def _callout_for(cand: dict, lines: list[dict] | None = None) -> str:
     """피크 순간에 띄울 편집자 1인칭 드립 자막 (이모지 미사용)."""
-    txt = " ".join((ln.get("text") or "") for ln in (lines or [])) or (cand.get("text") or "")
+    # 봉우리 앞뒤 3초에 실제로 한 말만 봅니다. 딱 맞는 게 없으면 아무것도 붙이지 않습니다
+    peak = float(cand.get("peak", 0) or 0)
+    txt = " ".join((ln.get("text") or "") for ln in (lines or [])
+                   if float(ln.get("end", 0)) >= peak - 3 and float(ln.get("start", 0)) <= peak + 3)
     r = cand.get("reasons") or {}
-    if any(k in txt for k in ("만원", "얼마", "비싸", "사기", "5,000", "2222")):
+    if any(k in txt for k in ("만원", "얼마예", "얼마에", "비싸", "바가지")):
         return "(이 가격 실화냐...)"
     if any(k in txt for k in ("죽은", "살아", "반전", "충격", "결국")):
         return "(분위기 급반전?!)"
@@ -134,9 +137,24 @@ def _callout_for(cand: dict, lines: list[dict] | None = None) -> str:
         return "(후원 터졌다!)"
     if r.get("chat", 0) >= 0.4:
         return "(채팅창 난리남)"
-    if "?" in txt or any(k in txt for k in ("뭐야", "진짜", "실화", "미쳤")):
+    if any(k in txt for k in ("실화", "미쳤")):
         return "(진짜라고?!)"
-    return "(여기서 터짐!)"
+    return ""
+
+
+def _intro_hook_for(cand: dict, lines: list[dict] | None = None) -> str:
+    """쇼츠 첫 2초 시청자 이탈 방지용 도입부 후킹 멘트 (이모지 미사용)."""
+    txt = " ".join((ln.get("text") or "") for ln in (lines or [])) or (cand.get("text") or "")
+    r = cand.get("reasons") or {}
+    if any(k in txt for k in ("반전", "죽은", "살아", "충격", "참사", "최악")):
+        return "끝까지 보세요 (반전 주의)"
+    if any(k in txt for k in ("이쁘", "예쁘", "고백", "키스", "뽀뽀", "번호", "여친", "좋아")):
+        return "분위기 급반전 주의"
+    if r.get("laugh", 0) >= 0.35 or "ㅋㅋ" in txt:
+        return "웃음 참기 실패 구간"
+    if any(k in txt for k in ("만원", "얼마", "비싸", "사기", "가격")):
+        return "이 가격 실화냐..."
+    return "놓치면 손해인 20초"
 
 
 def write_ass(
@@ -151,6 +169,7 @@ def write_ass(
     callout: tuple[float, float, str] | None = None,
     lower_third: str = "",
     outro: bool = False,
+    intro_hook: str = "",
 ) -> None:
     """ASS 자막 및 경량 모션 그래픽(장소 배너·구독 아웃트로) 파일을 만듭니다."""
     if style not in SHORT_STYLES:
@@ -180,6 +199,7 @@ def write_ass(
         f"Style: TopTitle,{font},58,&H0000EAFF,&H00FFFFFF,&H00000000,&HC0101014,-1,0,0,0,100,100,1,0,3,10,0,8,70,70,130,1\n"
         f"Style: HookTag,{font},48,&H00FFFFFF,&H00FFFFFF,&H002F48E5,&H80000000,-1,0,0,0,100,100,1,0,3,10,0,8,70,70,320,1\n"
         f"Style: Callout,{font},56,&H0088FFAA,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,6,2,8,70,70,410,1\n"
+        f"Style: IntroHook,{font},46,&H00FFFFFF,&H00FFFFFF,&H002424E6,&H90000000,-1,0,0,0,100,100,1,0,3,11,0,8,70,70,310,1\n"
         f"Style: LowerThird,{font},44,&H00FFFFFF,&H00FFFFFF,&H00D04020,&HB0121216,-1,0,0,0,100,100,1,0,3,10,0,1,60,60,260,1\n"
         f"Style: Outro,{font},54,&H00FFFFFF,&H00FFFFFF,&H002222E5,&H90000000,-1,0,0,0,100,100,2,0,3,14,0,2,60,60,220,1\n\n"
         "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
@@ -193,6 +213,10 @@ def write_ass(
     # 맨 앞 1.5초 훅 예고 태그
     if vertical and hook_dur > 0.2:
         ev.append(f"Dialogue: 2,0:00:00.00,{ass_time(hook_dur)},HookTag,,0,0,0,,잠시 후 하이라이트\n")
+    # 맨 앞 2초 도입부 후킹 배너 (1.5초 예고 훅이 없을 때)
+    elif vertical and intro_hook.strip() and total_dur >= 4.0:
+        ih_tag = r"{\fscx86\fscy86\t(0,110,\fscx104\fscy104)\t(110,200,\fscx100\fscy100)\fad(120,240)}"
+        ev.append(f"Dialogue: 2,0:00:00.10,0:00:02.25,IntroHook,,0,0,0,,{ih_tag}  {ass_escape(intro_hook.strip())}  \n")
     # 피크 순간 편집자 1인칭 드립 자막
     if vertical and callout and callout[1] > callout[0] and callout[2].strip():
         cs, ce, ct = callout
@@ -235,18 +259,46 @@ def write_ass(
 
 
 # ---------- 화면 맞추기 ----------
-def vertical_filter(src_w: int, src_h: int, crop_x: float) -> str:
+def track_expr(track: list[tuple[float, float]], segs: list[tuple[float, float]], speed: float = 1.0) -> str:
+    """얼굴 위치 기록(원본 구간 기준 초)을, 잘라 붙인 뒤의 시각에 맞춘 ffmpeg 수식으로 바꿉니다."""
+    if not track:
+        return ""
+    ts, xs = [p[0] for p in track], [p[1] for p in track]
+
+    def at(t: float) -> float:
+        if t <= ts[0]:
+            return xs[0]
+        for i in range(1, len(ts)):
+            if t <= ts[i]:
+                return xs[i - 1] + (xs[i] - xs[i - 1]) * (t - ts[i - 1]) / max(1e-6, ts[i] - ts[i - 1])
+        return xs[-1]
+
+    terms, acc = [], 0.0
+    for si, (ss, ee) in enumerate(segs):
+        knots = [ss] + [t for t in ts if ss + 0.05 < t < ee - 0.05] + [ee]
+        for t0, t1 in zip(knots, knots[1:]):
+            o0, o1 = (acc + t0 - ss) / speed, (acc + t1 - ss) / speed
+            x0, x1 = at(t0), at(t1)
+            last = si == len(segs) - 1 and t1 == ee
+            cond = f"gte(t,{o0:.3f})" + ("" if last else f"*lt(t,{o1:.3f})")
+            terms.append(f"{cond}*({x0:.3f}{(x1 - x0) / max(1e-3, o1 - o0):+.4f}*(t-{o0:.3f}))")
+        acc += ee - ss
+    return "+".join(terms) if len(terms) <= 120 else ""
+
+
+def vertical_filter(src_w: int, src_h: int, crop_x: float, track: str = "") -> str:
     if src_w > src_h:  # 가로 원본 → 9:16 으로 잘라내기
-        cx = max(0.0, min(1.0, crop_x))
-        return f"crop=w='trunc(ih*9/16/2)*2':h=ih:x='(iw-ow)*{cx:.3f}':y=0,scale=1080:1920:flags=lanczos,setsar=1"
+        cx = f"clip({track},0,1)" if track else f"{max(0.0, min(1.0, crop_x)):.3f}"
+        return f"crop=w='trunc(ih*9/16/2)*2':h=ih:x='(iw-ow)*{cx}':y=0,scale=1080:1920:flags=lanczos,setsar=1"
     return ("scale=1080:1920:force_original_aspect_ratio=decrease:flags=lanczos,"
             "pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1")
 
 
-def vertical_layout_graph(in_label: str, out_label: str, src_w: int, src_h: int, crop_x: float, layout: str) -> str:
+def vertical_layout_graph(in_label: str, out_label: str, src_w: int, src_h: int, crop_x: float, layout: str,
+                          track: str = "") -> str:
     """가로 원본에 대해 blur(흐린 배경+풀화면) / crop(꽉 찬 세로) / split(위 얼굴+아래 전체) 필터 그래프를 만듭니다."""
     if src_w <= src_h or layout == "crop":
-        return f"[{in_label}]{vertical_filter(src_w, src_h, crop_x)}[{out_label}]"
+        return f"[{in_label}]{vertical_filter(src_w, src_h, crop_x, track)}[{out_label}]"
     cx = max(0.0, min(1.0, crop_x))
     if layout == "split":
         return (
@@ -525,8 +577,9 @@ def render_short(
             callout = (round(cs, 2), round(ce, 2), _callout_for(cand, lines))
 
     # 3) 자막 ASS 및 모션 그래픽 생성
+    intro_hook_txt = _intro_hook_for(cand, lines) if (callout_on and hook_dur <= 0.2 and style in ("variety", "pop")) else ""
     ass_name = ""
-    need_ass = (subtitles and bool(rich)) or bool(title_txt) or (hook_dur > 0.2) or (callout is not None) or bool(lower_third) or outro_on
+    need_ass = (subtitles and bool(rich)) or bool(title_txt) or (hook_dur > 0.2) or (callout is not None) or bool(lower_third) or outro_on or bool(intro_hook_txt)
     if need_ass:
         ass = work / f"short_{cand['id']}.ass"
         write_ass(
@@ -541,6 +594,7 @@ def render_short(
             callout=callout,
             lower_third=lower_third,
             outro=outro_on,
+            intro_hook=intro_hook_txt,
         )
         ass_name = ass.name
 
@@ -627,7 +681,11 @@ def render_short(
         fc_parts.append(f"[{a_in}]atempo={speed:.4f}[aspd]")
         v_in, a_in = "vspd", "aspd"
 
-    fc_parts.append(vertical_layout_graph(v_in, "vlay", src_w, src_h, float(cand.get("crop_x", 0.5)), layout))
+    # 얼굴이 잡힌 후보는 고정 위치 대신 얼굴을 따라갑니다. 사람이 위치를 직접 정했으면(track=False) 그대로 둡니다
+    track = ""
+    if layout == "crop" and src_w > src_h and (cand.get("reasons") or {}).get("face_crop") and edit_ops.get("track", True):
+        track = track_expr(vision_ai.face_track(src, a, b, src_w, src_h), segs, speed)
+    fc_parts.append(vertical_layout_graph(v_in, "vlay", src_w, src_h, float(cand.get("crop_x", 0.5)), layout, track))
     cur_v = "vlay"
 
     look_f = COLOR_LOOKS.get(color_look, "")
@@ -655,10 +713,14 @@ def render_short(
                 zoom_conds.append(f"between(t,{cut_t:.2f},{min(final_dur - 0.3, cut_t + 1.2):.2f})")
         if zoom_conds:
             cond_expr = "+".join(zoom_conds)
+            # 피크 시작 0.32초간 미세 임팩트 쉐이크(타격감) + 줌인 결합
+            sh_end = min(final_dur - 0.3, zs + 0.32)
+            ox = f"if(between(t,{zs:.2f},{sh_end:.2f}),round(10*sin(t*75)),0)"
+            oy = f"if(between(t,{zs:.2f},{sh_end:.2f}),round(8*cos(t*90)),0)"
             fc_parts.append(
                 f"[{cur_v}]split=2[vnorm][vz0];"
                 f"[vz0]scale=1232:2190:flags=lanczos,crop=1080:1920:(iw-1080)/2:(ih-1920)/2[vz];"
-                f"[vnorm][vz]overlay=0:0:enable='{cond_expr}'[vzoomed]"
+                f"[vnorm][vz]overlay='{ox}':'{oy}':enable='{cond_expr}'[vzoomed]"
             )
             cur_v = "vzoomed"
 

@@ -16,7 +16,7 @@ import subprocess
 import urllib.request
 from pathlib import Path
 
-from . import captions, transcribe
+from . import captions, rubric, transcribe
 from .aspects import log
 from .hardware import NO_WINDOW, ffmpeg_path
 
@@ -325,6 +325,11 @@ def judge_candidates(
         lns = captions.lines_for(it, segments, corr) if segments else []
         lines_cache[id(it)] = lns
         fun_sc, _why = rule_fun_score(it, lns, genre=genre)
+        if lns and it.get("kind") == "short":
+            # 채점표(첫마디·맥락·감정·밀도·마무리)를 반반 섞고, 최소 점수에 못 미치면 순위를 더 내립니다
+            rb = rubric.score(it, lns)["total"]
+            fun_sc = 0.5 * fun_sc + 0.05 * rb - (1.0 if rb < rubric.MIN_SCORE else 0.0)
+            fun_sc = max(0.5, min(10.0, fun_sc))
         it.setdefault("reasons", {})["fun"] = round(fun_sc / 10.0, 3)
         # 1점 → 0.37배(사실상 탈락), 5점 → 0.85배, 8점 → 1.21배, 10점 → 1.45배
         mult = 0.25 + 0.12 * fun_sc
@@ -344,10 +349,8 @@ def judge_candidates(
         if len(re.sub(r"\s+", "", transcript)) < 15:
             continue
         prompt = (
-            "너는 조회수 100만 쇼츠를 만드는 한국 유튜브 편집 PD다.\n"
-            "아래 방송 대사를 읽고 시청자가 끝까지 볼 만한 진짜 재미(웃음·반전·설렘·에피소드)가 있는지 엄격히 채점해라.\n"
-            "단순 후원 안내, 전파 잡담, 맥락 없는 혼잣말, 인식 오류는 3점 이하로 낮게 줘라.\n"
-            '반드시 JSON 으로만 답해라: {"score": 7.5, "title": "20자이내 클릭유발 제목"}\n'
+            rubric.PROMPT
+            + '반드시 JSON 으로만 답해라: {"hook":70,"coherence":80,"emotion":60,"value":50,"payoff":70,"title":"제목"}\n'
             f"대사:\n{transcript}"
         )
         body = {
@@ -367,9 +370,9 @@ def judge_candidates(
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 resp = json.load(r)
             parsed = _extract_json(resp.get("response", ""))
-            if not parsed or "score" not in parsed:
+            if not parsed or "hook" not in parsed:
                 continue
-            llm_sc = max(0.0, min(10.0, float(parsed["score"])))
+            llm_sc = rubric.total(parsed) / 10.0
             used_llm = True
             it["reasons"]["fun"] = round(llm_sc / 10.0, 3)
             # LLM 점수를 추가 반영 (규칙보다 더 정밀한 문맥 평가)

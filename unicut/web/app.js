@@ -167,6 +167,7 @@
       '<div class="field"><label>이 방송에서 잘 나오는 말 <span class="dim">(쉼표)</span></label><input class="input" id="u-kw" placeholder="예) 우니, 레전드, 합방"></div>' +
       '<div class="grid2"><div class="field"><label>말 알아듣기</label>' + speechSelect("u-speech") + "</div>" +
       '<div class="field"><label>방송 언어</label>' + langSelect("u-lang") + "</div></div>" +
+      '<div class="field"><label class="check small"><input type="checkbox" id="u-autorender"> 분석 끝나면 상위 쇼츠 + 시네마 썸네일 자동 완성 (원클릭 풀코스)</label></div>' +
       '<button class="btn main" type="button" id="u-go" disabled>받아서 분석</button> <span class="small dim" id="u-pick"></span>'
     );
   }
@@ -186,7 +187,9 @@
     box.innerHTML = '<div class="vods">' + items.map(function (it) {
       return '<button type="button" class="vod" data-url="' + esc(it.url) + '" data-title="' + esc(it.title) + '">' +
         '<span class="vt">' + esc(it.title) + "</span>" +
-        '<span class="vm">' + esc(it.started_at ? it.started_at.slice(0, 16) : "") + (it.duration ? " · " + clock(it.duration) : "") +
+        '<span class="vm">' + esc(it.started_at ? it.started_at.slice(0, 16) : "") +
+        (it.duration ? " · " + clock(it.duration) : "") +
+        (it.views ? " · 조회 " + Number(it.views).toLocaleString() : "") +
         (it.project_id ? ' · <b>이미 있음</b>' : "") + "</span></button>";
     }).join("") + "</div>";
     $$(".vod", box).forEach(function (b) {
@@ -213,7 +216,8 @@
     $("#u-go").addEventListener("click", function () {
       busy($("#u-go"), async function () {
         var r = await api("POST", "/api/import", { url: picked.url, title: picked.title, donation_path: $("#u-don").value,
-          keywords: $("#u-kw").value, speech_mode: $("#u-speech").value, lang_mode: $("#u-lang").value });
+          keywords: $("#u-kw").value, speech_mode: $("#u-speech").value, lang_mode: $("#u-lang").value,
+          auto_render: $("#u-autorender") ? $("#u-autorender").checked : false });
         if (r.existing) toast("이미 받은 다시보기라 그 프로젝트로 갑니다.");
         location.hash = "#/p/" + r.id;
       });

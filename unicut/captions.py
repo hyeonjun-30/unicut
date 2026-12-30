@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import re
+from difflib import SequenceMatcher
 from pathlib import Path
 
 MAX_CHARS = {"short": 13, "highlight": 24}  # 세로 화면은 한 줄에 13자 정도가 읽기 좋습니다
@@ -56,6 +57,68 @@ def synthesize_words(start: float, end: float, text: str) -> list[dict]:
         step = dur * wt / total
         out.append({"start": round(cur, 2), "end": round(cur + step, 2), "word": tok})
         cur += step
+    return out
+
+
+def _plain(s: str) -> str:
+    return re.sub(r"[^0-9a-z가-힣ぁ-んァ-ヶ一-龥]", "", (s or "").lower())
+
+
+def align_words(line: dict, segments: list[dict], pad: float = 0.2) -> list[dict]:
+    """사람이 고친 자막 글을 음성 인식 단어와 맞대어, 단어마다 '실제로 말한 시각' 을 되찾습니다.
+
+    글자 수로 나눠 갖기(synthesize_words)만 하면 강조 글자가 말과 따로 놉니다.
+    절반도 안 맞으면(완전히 새로 쓴 글) 빈 목록을 돌려줍니다.
+    """
+    a, b = float(line["start"]), float(line["end"])
+    heard: list[tuple[str, float, float]] = []   # 글자마다 (글자, 시작, 끝)
+    for seg in segments or []:
+        if seg["end"] < a - 1 or seg["start"] > b + 1:
+            continue
+        for w in seg.get("words") or []:
+            ws, we = float(w["start"]), float(w["end"])
+            if not (a - pad <= (ws + we) / 2 <= b + pad):
+                continue
+            t = _plain(w["word"])
+            for i, ch in enumerate(t):
+                step = (we - ws) / len(t)
+                heard.append((ch, ws + step * i, ws + step * (i + 1)))
+    tokens = [t for t in (line.get("text") or "").split() if t]
+    flat = "".join(_plain(t) for t in tokens)
+    if not heard or not flat:
+        return []
+    at: dict[int, int] = {}
+    for i, j, n in SequenceMatcher(None, flat, "".join(h[0] for h in heard), autojunk=False).get_matching_blocks():
+        for k in range(n):
+            at[i + k] = j + k
+    if len(at) < len(flat) * 0.5:
+        return []
+
+    out, pos = [], 0
+    for tok in tokens:
+        n = len(_plain(tok))
+        hit = [at[k] for k in range(pos, pos + n) if k in at]
+        pos += n
+        out.append({"word": tok, "start": heard[hit[0]][1] if hit else None, "end": heard[hit[-1]][2] if hit else None})
+    # 인식에 없던 단어는 양옆 단어 사이를 글자 수로 나눕니다
+    i = 0
+    while i < len(out):
+        if out[i]["start"] is not None:
+            i += 1
+            continue
+        j = i
+        while j < len(out) and out[j]["start"] is None:
+            j += 1
+        lo = out[i - 1]["end"] if i else a
+        hi = out[j]["start"] if j < len(out) else max(b, lo + 0.2 * (j - i))
+        for w, f in zip(out[i:j], synthesize_words(lo, max(hi, lo + 0.05 * (j - i)), " ".join(x["word"] for x in out[i:j]))):
+            w["start"], w["end"] = f["start"], f["end"]
+        i = j
+    prev = a
+    for w in out:
+        w["start"] = round(min(b, max(prev, float(w["start"]))), 2)
+        w["end"] = round(min(b, max(w["start"] + 0.05, float(w["end"]))), 2)
+        prev = w["start"]
     return out
 
 
@@ -122,6 +185,9 @@ def lines_for(cand: dict, segments: list[dict], corr: list[dict]) -> list[dict]:
         lines = [ln for ln in clean_lines(cand["captions"], a, b) if ln["text"].strip()]
         for ln in lines:  # 사전에 나중에 넣은 말도 고친 자막에 적용 (이미 맞게 고친 말은 그대로)
             _apply_corr_line(ln, corr)
+            ws = align_words(ln, segments)
+            if ws:
+                ln["words"] = ws
         return lines
     lines = chunks(segments, a, b, MAX_CHARS.get(cand["kind"], 18))
     for ln in lines:

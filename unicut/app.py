@@ -149,7 +149,10 @@ def import_url(body: dict):
     pid = db.create_project(name=(body.get("title") or "받는 중 — " + url.rsplit("/", 1)[-1])[:60], source_url=url,
                             chat_path=clean_path(body.get("chat_path")), donation_path=clean_path(body.get("donation_path")),
                             keywords=(body.get("keywords") or "").strip(), status="downloading")
-    db.enqueue(pid, "download", {"url": url, "speech_mode": speech_mode_of(body), "lang_mode": lang_mode_of(body)})
+    db.enqueue(pid, "download", {
+        "url": url, "speech_mode": speech_mode_of(body), "lang_mode": lang_mode_of(body),
+        "auto_render": bool(body.get("auto_render", False)),
+    })
     return ok(id=pid, existing=False)
 
 
@@ -309,6 +312,9 @@ def remove(pid: int):
 def edit_candidate(cid: int, body: dict):
     if "start" in body and "end" in body and float(body["end"]) - float(body["start"]) < 3:
         raise UnicutError("구간이 너무 짧습니다.", "3초 이상으로 잡아주세요.")
+    if "crop_x" in body and "edit_ops" not in body:  # 사람이 자를 위치를 직접 정하면 얼굴 따라가기를 끕니다
+        ops = (db.get_candidate(cid) or {}).get("edit_ops")
+        body = {**body, "edit_ops": {**(ops if isinstance(ops, dict) else {}), "track": False}}
     return ok(candidate=db.update_candidate(cid, **body))
 
 
