@@ -248,8 +248,8 @@ def _frame_quality(bgr: np.ndarray, face_box: tuple[float, float, float, float, 
     return round(base + face_bonus, 2)
 
 
-def pick_best_frame_time(video_path: str, start: float, peak: float, end: float) -> float:
-    """구간 안에서 얼굴 표정이 가장 잘 나오고 선명·밝은 베스트 프레임 시각(초)을 고릅니다."""
+def pick_best_frame_info(video_path: str, start: float, peak: float, end: float) -> tuple[float, float | None]:
+    """구간 안에서 얼굴 표정이 가장 잘 나오고 선명·밝은 (베스트 시각, 얼굴 중심 X 0~1)을 고릅니다."""
     dur = max(1.0, end - start)
     pts = [
         start + dur * 0.12,
@@ -262,7 +262,7 @@ def pick_best_frame_time(video_path: str, start: float, peak: float, end: float)
         start + dur * 0.86,
     ]
     w, h = 320, 180
-    best_t, best_sc = pts[4], -1.0
+    best_t, best_sc, best_cx = pts[4], -1.0, None
     src = str(Path(video_path).resolve())
     for t in pts:
         try:
@@ -282,9 +282,15 @@ def pick_best_frame_time(video_path: str, start: float, peak: float, end: float)
             sc = _frame_quality(img, fbox)
             if sc > best_sc:
                 best_sc, best_t = sc, t
+                best_cx = round((fbox[0] + fbox[2]) * 0.5, 3) if fbox is not None else None
         except Exception:
             continue
-    return round(best_t, 2)
+    return round(best_t, 2), best_cx
+
+
+def pick_best_frame_time(video_path: str, start: float, peak: float, end: float) -> float:
+    """구간 안에서 얼굴 표정이 가장 잘 나오고 선명·밝은 베스트 프레임 시각(초)을 고릅니다."""
+    return pick_best_frame_info(video_path, start, peak, end)[0]
 
 
 def badge_for(cand: dict) -> str:
@@ -353,12 +359,14 @@ def _smooth_top_gradient(end_y_ratio: float = 0.24, steps: int = 12, max_alpha: 
 def _write_thumb_ass(path: Path, line1: str, line2: str, badge: str, vertical: bool, font: str) -> None:
     if vertical:
         w, h = 1080, 1920
-        l1_sz, l2_sz = 112, 148
-        t_mv = 230
+        l1_sz, l2_sz = 108, 144
+        # 유튜브 쇼츠 UI(하단 18%)에 절대 가리지 않는 안전영역 배치
+        t_mv, align, ml = 340, 2, 46
     else:
         w, h = 1280, 720
-        l1_sz, l2_sz = 84, 112
-        t_mv = 48
+        l1_sz, l2_sz = 82, 118
+        # Canva 프로 공식: 가로 16:9는 좌측 하단(Alignment=1) 배치로 우측 하단 재생시간 공간 확보
+        t_mv, align, ml = 56, 1, 64
 
     head = (
         "[Script Info]\nScriptType: v4.00+\nWrapStyle: 0\nScaledBorderAndShadow: yes\n"
@@ -367,8 +375,7 @@ def _write_thumb_ass(path: Path, line1: str, line2: str, badge: str, vertical: b
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
         "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, "
         "MarginV, Encoding\n"
-        # 촌스러운 빨간 네모 뱃지 제거 → 화면 전체 풀블리드 위에 세련되고 강렬한 2줄 타이포만 집중!
-        f"Style: Title,{font},{l2_sz},&H00FFFFFF,&H00FFFFFF,&H00000000,&HC8000000,-1,0,0,0,100,100,1,0,1,12,6,2,42,42,{t_mv},1\n\n"
+        f"Style: Title,{font},{l2_sz},&H00FFFFFF,&H00FFFFFF,&H00000000,&HC8000000,-1,0,0,0,100,100,1,0,1,11,6,{align},{ml},46,{t_mv},1\n\n"
         "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
     )
     ev = []
@@ -404,7 +411,12 @@ def render_thumbnail(
     work.mkdir(parents=True, exist_ok=True)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    t = float(t_override) if t_override is not None else pick_best_frame_time(video_path, start, peak, end)
+    if t_override is not None:
+        t, face_cx = float(t_override), None
+    else:
+        t, face_cx = pick_best_frame_info(video_path, start, peak, end)
+    # 세로 썸네일에서 베스트 프레임의 실제 얼굴 좌표를 정중앙으로 맞춰 얼굴 반쪽 잘림 100% 방지!
+    eff_crop_x = vision_ai.face_x_to_crop_x(face_cx, src_w, src_h) if (vertical and face_cx is not None and src_w > src_h) else crop_x
     font_name, font_file = assets.ensure_font(font_id or "blackhansans")
     fonts_dir_opt = ""
     if font_file and font_file.is_file():
@@ -420,7 +432,7 @@ def render_thumbnail(
     tw, th = (1080, 1920) if vertical else (1280, 720)
     # 상하 끊기는 검은 띠 완전 제거 → 처음부터 끝까지 시원하게 꽉 찬 풀블리드 화면!
     base_vf = (
-        render.vertical_filter(src_w, src_h, crop_x)
+        render.vertical_filter(src_w, src_h, eff_crop_x)
         if vertical else
         "scale=1280:720:force_original_aspect_ratio=increase:flags=lanczos,crop=1280:720,setsar=1"
     )

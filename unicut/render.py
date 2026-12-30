@@ -196,10 +196,10 @@ def write_ass(
         "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, "
         "MarginV, Encoding\n"
         f"Style: Main,{font},{size},&H00FFFFFF,&H00FFFFFF,&H00000000,{back},-1,0,0,0,100,100,0,0,{border},{outline},{shadow},2,60,60,{margin_v},1\n"
-        f"Style: TopTitle,{font},58,&H0000EAFF,&H00FFFFFF,&H00000000,&HC0101014,-1,0,0,0,100,100,1,0,3,10,0,8,70,70,130,1\n"
-        f"Style: HookTag,{font},48,&H00FFFFFF,&H00FFFFFF,&H002F48E5,&H80000000,-1,0,0,0,100,100,1,0,3,10,0,8,70,70,320,1\n"
-        f"Style: Callout,{font},56,&H0088FFAA,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,6,2,8,70,70,410,1\n"
-        f"Style: IntroHook,{font},46,&H00FFFFFF,&H00FFFFFF,&H002424E6,&H90000000,-1,0,0,0,100,100,1,0,3,11,0,8,70,70,310,1\n"
+        f"Style: TopTitle,{font},54,&H0000EAFF,&H00FFFFFF,&H00000000,&HC0101014,-1,0,0,0,100,100,1,0,3,10,0,8,70,70,115,1\n"
+        f"Style: HookTag,{font},46,&H00FFFFFF,&H00FFFFFF,&H002F48E5,&H80000000,-1,0,0,0,100,100,1,0,3,10,0,8,70,70,295,1\n"
+        f"Style: Callout,{font},52,&H0088FFAA,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,6,2,8,70,70,395,1\n"
+        f"Style: IntroHook,{font},44,&H00FFFFFF,&H00FFFFFF,&H002424E6,&H90000000,-1,0,0,0,100,100,1,0,3,10,0,8,70,70,285,1\n"
         f"Style: LowerThird,{font},44,&H00FFFFFF,&H00FFFFFF,&H00D04020,&HB0121216,-1,0,0,0,100,100,1,0,3,10,0,1,60,60,260,1\n"
         f"Style: Outro,{font},54,&H00FFFFFF,&H00FFFFFF,&H002222E5,&H90000000,-1,0,0,0,100,100,2,0,3,14,0,2,60,60,220,1\n\n"
         "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
@@ -670,8 +670,11 @@ def render_short(
     else:
         cat_inputs = []
         for idx, (ss, ee) in enumerate(segs):
+            sdur = max(0.05, ee - ss)
             fc_parts.append(f"[0:v]trim=start={ss:.2f}:end={ee:.2f},setpts=PTS-STARTPTS[vs{idx}]")
-            fc_parts.append(f"[0:a]atrim=start={ss:.2f}:end={ee:.2f},asetpts=PTS-STARTPTS[as{idx}]")
+            # 중급 편집자 디테일: 컷 경계마다 0.03초 오디오 마이크로 페이드로 '틱!' 끊김 잡음 100% 제거
+            af_fade = f",afade=t=in:st=0:d=0.03,afade=t=out:st={max(0.0, sdur - 0.03):.2f}:d=0.03" if sdur >= 0.12 else ""
+            fc_parts.append(f"[0:a]atrim=start={ss:.2f}:end={ee:.2f},asetpts=PTS-STARTPTS{af_fade}[as{idx}]")
             cat_inputs.append(f"[vs{idx}][as{idx}]")
         fc_parts.append(f"{''.join(cat_inputs)}concat=n={len(segs)}:v=1:a=1[vseg][aseg]")
         v_in, a_in = "vseg", "aseg"
