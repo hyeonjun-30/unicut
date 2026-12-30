@@ -339,17 +339,28 @@ def _smooth_bottom_gradient(start_y_ratio: float = 0.56, steps: int = 16, max_al
     return ",".join(parts)
 
 
+def _smooth_top_gradient(end_y_ratio: float = 0.24, steps: int = 12, max_alpha: float = 0.58) -> str:
+    """상단 경계선을 부드럽게 녹이고 뱃지 가독성을 높이는 12단 초미세 상단 그라데이션."""
+    parts = []
+    per_alpha = round(max_alpha / steps, 4)
+    for i in range(steps):
+        frac = ((i + 1) / steps) ** 1.25
+        h_r = end_y_ratio * frac
+        parts.append(f"drawbox=x=0:y=0:w=iw:h=ih*{h_r:.4f}:color=black@{per_alpha}:t=fill")
+    return ",".join(parts)
+
+
 def _write_thumb_ass(path: Path, line1: str, line2: str, badge: str, vertical: bool, font: str) -> None:
     if vertical:
         w, h = 1080, 1920
-        b_sz, t_sz = 66, 134
-        b_mv, t_mv = 150, 260
-        b_ml = 65
+        b_sz, l1_sz, l2_sz = 56, 104, 134
+        b_mv, t_mv = 135, 250
+        b_ml = 64
     else:
         w, h = 1280, 720
-        b_sz, t_sz = 50, 102
-        b_mv, t_mv = 40, 48
-        b_ml = 52
+        b_sz, l1_sz, l2_sz = 44, 78, 102
+        b_mv, t_mv = 38, 46
+        b_ml = 48
 
     head = (
         "[Script Info]\nScriptType: v4.00+\nWrapStyle: 0\nScaledBorderAndShadow: yes\n"
@@ -358,17 +369,20 @@ def _write_thumb_ass(path: Path, line1: str, line2: str, badge: str, vertical: b
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
         "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, "
         "MarginV, Encoding\n"
-        # 좌상단(Alignment=7) 살짝 기울어진 강렬한 레드 리본 뱃지 → 얼굴을 가리지 않고 시선 강탈
-        f"Style: Badge,{font},{b_sz},&H0000F2FF,&H00FFFFFF,&H001818E8,&H90000000,-1,0,0,0,100,100,2,4,3,15,0,7,{b_ml},50,{b_mv},1\n"
-        # 하단 중앙 초특대 2줄 카피 (살짝 기울임 Angle=2 + 굵은 검정 테두리 14 + 깊은 그림자 6)
-        f"Style: Title,{font},{t_sz},&H00FFFFFF,&H00FFFFFF,&H00000000,&HB0000000,-1,0,0,0,100,100,1,2,1,14,6,2,45,45,{t_mv},1\n\n"
+        # 깔끔한 유튜브 레드 뱃지 + 흰색 글자 (정렬 수평, 여백 균형)
+        f"Style: Badge,{font},{b_sz},&H00FFFFFF,&H00FFFFFF,&H002424E6,&H90000000,-1,0,0,0,100,100,2,0,3,14,0,7,{b_ml},50,{b_mv},1\n"
+        # 정갈하고 묵직한 2줄 카피 (1줄 흰색 + 2줄 1.3배 초특대 형광 노랑 크기 대비)
+        f"Style: Title,{font},{l2_sz},&H00FFFFFF,&H00FFFFFF,&H00000000,&HC0000000,-1,0,0,0,100,100,1,0,1,13,5,2,45,45,{t_mv},1\n\n"
         "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
     )
     ev = []
     if badge.strip():
-        ev.append(f"Dialogue: 2,0:00:00.00,0:00:05.00,Badge,,0,0,0,,{render.ass_escape(badge.strip())}\n")
+        ev.append(f"Dialogue: 2,0:00:00.00,0:00:05.00,Badge,,0,0,0,,  {render.ass_escape(badge.strip())}  \n")
     if line1.strip() and line2.strip():
-        body = f"{render.ass_escape(line1.strip())}\\N{{\\c&H0000EEFF&}}{render.ass_escape(line2.strip())}{{\\r}}"
+        body = (
+            f"{{\\fs{l1_sz}}}{render.ass_escape(line1.strip())}"
+            f"\\N{{\\fs{l2_sz}\\c&H0000EEFF&}}{render.ass_escape(line2.strip())}{{\\r}}"
+        )
         ev.append(f"Dialogue: 2,0:00:00.00,0:00:05.00,Title,,0,0,0,,{body}\n")
     elif line1.strip():
         ev.append(f"Dialogue: 2,0:00:00.00,0:00:05.00,Title,,0,0,0,,{{\\c&H0000EEFF&}}{render.ass_escape(line1.strip())}{{\\r}}\n")
@@ -428,9 +442,10 @@ def render_thumbnail(
         base_vf = "scale=1280:720:force_original_aspect_ratio=increase:flags=lanczos,crop=1280:720,setsar=1"
         use_complex_base = False
 
-    grad = _smooth_bottom_gradient(0.60 if vertical else 0.54, steps=18, max_alpha=0.76)
-    # 촌스러운 노란 사각 액자 제거 → 깔끔한 시네마 비네팅 + 수평선 없는 18단 부드러운 하단 그라데이션
-    frame_fx = f"vignette=PI/4.5,{grad}"
+    grad_bot = _smooth_bottom_gradient(0.58 if vertical else 0.54, steps=18, max_alpha=0.78)
+    grad_top = _smooth_top_gradient(0.24 if vertical else 0.22, steps=12, max_alpha=0.60)
+    # 상단 12단 + 하단 18단 그라데이션으로 3:4 경계선을 자연스럽게 녹이고 시네마 포스터 감성 완성
+    frame_fx = f"vignette=PI/4.8,{grad_top},{grad_bot}"
 
     # 얼굴 검증된 U2-Netp 인물 누끼 + 굵은 흰색 스티커 테두리 시도
     cutout_ok = False
@@ -485,7 +500,7 @@ def render_thumbnail(
     if use_complex_base:
         fc = (
             f"[0:v]{base_vf}[vbase];"
-            f"[vbase]eq=contrast=1.14:saturation=1.24:brightness=0.03,unsharp=5:5:0.8:3:3:0.4,"
+            f"[vbase]eq=contrast=1.10:saturation=1.20:brightness=0.05:gamma_r=1.03:gamma_b=0.98,unsharp=5:5:0.9:3:3:0.4,"
             f"{frame_fx},ass={ass_path.name}{fonts_dir_opt}[vout]"
         )
         subprocess.run(
