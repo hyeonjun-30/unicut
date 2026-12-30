@@ -288,17 +288,17 @@ def pick_best_frame_time(video_path: str, start: float, peak: float, end: float)
 
 
 def badge_for(cand: dict) -> str:
-    """후보의 신호·이유에 맞춰 썸네일 상단 충격/리액션 뱃지 문구를 고릅니다."""
+    """후보의 신호·이유에 맞춰 클릭을 부르는 자극적 속보 스타일 뱃지 문구를 고릅니다."""
     r = cand.get("reasons") or {}
     if r.get("laugh", 0) >= 0.35:
-        return "웃음 폭발"
+        return "현장 초토화 ㅋㅋ"
     if r.get("donation", 0) >= 0.4:
-        return "후원 터짐"
+        return "후원 폭주 실화?"
     if r.get("chat", 0) >= 0.4:
-        return "채팅창 난리"
+        return "채팅창 난리남"
     if r.get("fun", 0) >= 0.75:
-        return "충격 반전"
-    return "실화?!"
+        return "결국 터졌다"
+    return "충격 실화?!"
 
 
 def _split_two_lines(title: str, max_line: int = 11) -> tuple[str, str]:
@@ -353,14 +353,14 @@ def _smooth_top_gradient(end_y_ratio: float = 0.24, steps: int = 12, max_alpha: 
 def _write_thumb_ass(path: Path, line1: str, line2: str, badge: str, vertical: bool, font: str) -> None:
     if vertical:
         w, h = 1080, 1920
-        b_sz, l1_sz, l2_sz = 56, 104, 134
-        b_mv, t_mv = 135, 250
-        b_ml = 64
+        b_sz, l1_sz, l2_sz = 64, 114, 148
+        b_mv, t_mv = 120, 215
+        b_ml = 56
     else:
         w, h = 1280, 720
-        b_sz, l1_sz, l2_sz = 44, 78, 102
-        b_mv, t_mv = 38, 46
-        b_ml = 48
+        b_sz, l1_sz, l2_sz = 48, 86, 114
+        b_mv, t_mv = 34, 42
+        b_ml = 44
 
     head = (
         "[Script Info]\nScriptType: v4.00+\nWrapStyle: 0\nScaledBorderAndShadow: yes\n"
@@ -369,23 +369,25 @@ def _write_thumb_ass(path: Path, line1: str, line2: str, badge: str, vertical: b
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
         "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, "
         "MarginV, Encoding\n"
-        # 깔끔한 유튜브 레드 뱃지 + 흰색 글자 (정렬 수평, 여백 균형)
-        f"Style: Badge,{font},{b_sz},&H00FFFFFF,&H00FFFFFF,&H002424E6,&H90000000,-1,0,0,0,100,100,2,0,3,14,0,7,{b_ml},50,{b_mv},1\n"
-        # 정갈하고 묵직한 2줄 카피 (1줄 흰색 + 2줄 1.3배 초특대 형광 노랑 크기 대비)
-        f"Style: Title,{font},{l2_sz},&H00FFFFFF,&H00FFFFFF,&H00000000,&HC0000000,-1,0,0,0,100,100,1,0,1,13,5,2,45,45,{t_mv},1\n\n"
+        # 강렬한 속보 레드 뱃지 + 형광 옐로우 글자 (시선 강탈)
+        f"Style: Badge,{font},{b_sz},&H0000F4FF,&H00FFFFFF,&H001212EE,&H90000000,-1,0,0,0,100,100,2,0,3,16,0,7,{b_ml},50,{b_mv},1\n"
+        # 1줄 초특대 흰색 + 2줄 강렬한 형광 옐로우/레드 임팩트 (두꺼운 검정 외곽선 16 + 깊은 그림자 7)
+        f"Style: Title,{font},{l2_sz},&H00FFFFFF,&H00FFFFFF,&H00000000,&HD8000000,-1,0,0,0,100,100,1,0,1,16,7,2,36,36,{t_mv},1\n"
+        # 자극 키워드 강조용 레드 박스 바 (2줄 뒤에 깔리는 포인트)
+        f"Style: ShockBar,{font},{l2_sz},&H0000F4FF,&H00FFFFFF,&H001010E8,&H90000000,-1,0,0,0,100,100,1,0,3,14,0,2,36,36,{t_mv},1\n\n"
         "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
     )
     ev = []
     if badge.strip():
-        ev.append(f"Dialogue: 2,0:00:00.00,0:00:05.00,Badge,,0,0,0,,  {render.ass_escape(badge.strip())}  \n")
+        ev.append(f"Dialogue: 3,0:00:00.00,0:00:05.00,Badge,,0,0,0,,  {render.ass_escape(badge.strip())}  \n")
     if line1.strip() and line2.strip():
         body = (
             f"{{\\fs{l1_sz}}}{render.ass_escape(line1.strip())}"
-            f"\\N{{\\fs{l2_sz}\\c&H0000EEFF&}}{render.ass_escape(line2.strip())}{{\\r}}"
+            f"\\N{{\\fs{l2_sz}\\c&H0000F4FF&}}{render.ass_escape(line2.strip())}{{\\r}}"
         )
         ev.append(f"Dialogue: 2,0:00:00.00,0:00:05.00,Title,,0,0,0,,{body}\n")
     elif line1.strip():
-        ev.append(f"Dialogue: 2,0:00:00.00,0:00:05.00,Title,,0,0,0,,{{\\c&H0000EEFF&}}{render.ass_escape(line1.strip())}{{\\r}}\n")
+        ev.append(f"Dialogue: 2,0:00:00.00,0:00:05.00,ShockBar,,0,0,0,,  {render.ass_escape(line1.strip())}  \n")
     path.write_text(head + "".join(ev), encoding="utf-8")
 
 
@@ -442,10 +444,11 @@ def render_thumbnail(
         base_vf = "scale=1280:720:force_original_aspect_ratio=increase:flags=lanczos,crop=1280:720,setsar=1"
         use_complex_base = False
 
-    grad_bot = _smooth_bottom_gradient(0.58 if vertical else 0.54, steps=18, max_alpha=0.78)
-    grad_top = _smooth_top_gradient(0.24 if vertical else 0.22, steps=12, max_alpha=0.60)
-    # 상단 12단 + 하단 18단 그라데이션으로 3:4 경계선을 자연스럽게 녹이고 시네마 포스터 감성 완성
-    frame_fx = f"vignette=PI/4.8,{grad_top},{grad_bot}"
+    grad_bot = _smooth_bottom_gradient(0.55 if vertical else 0.50, steps=18, max_alpha=0.84)
+    grad_top = _smooth_top_gradient(0.24 if vertical else 0.22, steps=12, max_alpha=0.66)
+    # 자극적 고클릭 느낌: 강한 드라마틱 비네팅 + 레드 액센트 바 + 깊은 상하 그라데이션
+    red_accent = "drawbox=x=0:y=ih-18:w=iw:h=18:color=0xEE1818@0.95:t=fill"
+    frame_fx = f"vignette=PI/3.4,{grad_top},{grad_bot},{red_accent}"
 
     # 얼굴 검증된 U2-Netp 인물 누끼 + 굵은 흰색 스티커 테두리 시도
     cutout_ok = False
@@ -500,7 +503,7 @@ def render_thumbnail(
     if use_complex_base:
         fc = (
             f"[0:v]{base_vf}[vbase];"
-            f"[vbase]eq=contrast=1.10:saturation=1.20:brightness=0.05:gamma_r=1.03:gamma_b=0.98,unsharp=5:5:0.9:3:3:0.4,"
+            f"[vbase]eq=contrast=1.22:saturation=1.36:brightness=0.04:gamma_r=1.04:gamma_b=0.96,unsharp=5:5:1.2:3:3:0.5,"
             f"{frame_fx},ass={ass_path.name}{fonts_dir_opt}[vout]"
         )
         subprocess.run(
