@@ -74,6 +74,35 @@ def _get_u2net_session():
         return None
 
 
+def _fill_mask_holes(binary_mask: np.ndarray) -> np.ndarray:
+    """인물 마스크 내부의 어두운 눈동자·코·입 등에 뚫린 구멍을 바깥쪽 Flood-Fill 로 완벽히 메웁니다."""
+    from collections import deque
+    h, w = binary_mask.shape
+    outside = np.zeros((h, w), dtype=bool)
+    q = deque()
+    for x in range(w):
+        if not binary_mask[0, x]:
+            outside[0, x] = True
+            q.append((0, x))
+        if not binary_mask[h - 1, x]:
+            outside[h - 1, x] = True
+            q.append((h - 1, x))
+    for y in range(h):
+        if not binary_mask[y, 0]:
+            outside[y, 0] = True
+            q.append((y, 0))
+        if not binary_mask[y, w - 1]:
+            outside[y, w - 1] = True
+            q.append((y, w - 1))
+    while q:
+        cy, cx = q.popleft()
+        for ny, nx in ((cy - 1, cx), (cy + 1, cx), (cy, cx - 1), (cy, cx + 1)):
+            if 0 <= ny < h and 0 <= nx < w and not outside[ny, nx] and not binary_mask[ny, nx]:
+                outside[ny, nx] = True
+                q.append((ny, nx))
+    return ~outside
+
+
 def _dilate_2d(mask: np.ndarray, radius: int) -> np.ndarray:
     """외부 라이브러리 없이 순수 numpy 로 원형 팽창(스티커 테두리용)을 계산합니다."""
     h, w = mask.shape
@@ -154,8 +183,11 @@ def extract_cutout_masks(
             return False
         norm = (pred - lo) / (hi - lo)
         alpha = np.clip((norm - 0.35) / 0.30, 0.0, 1.0)
+        # 내부 구멍(어두운 눈동자·코·입 등)을 Flood-Fill 로 메워 흰 점이 찍히는 현상을 100% 차단
+        filled = _fill_mask_holes(alpha >= 0.45)
+        alpha = np.where(filled, np.maximum(alpha, 0.92), alpha)
         ratio = float((alpha >= 0.5).mean())
-        # 인물이 너무 작거나(8% 미만) 초근접 셀카(72% 초과, 코/눈에 누끼 구멍 생김 방지)는 선명한 풀프레임 유지
+        # 인물이 너무 작거나(8% 미만) 초근접 셀카(72% 초과)는 선명한 풀프레임 유지
         if ratio < 0.08 or ratio > 0.72:
             return False
 

@@ -1,6 +1,6 @@
 {
   "name": "unicut",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "private": true,
   "description": "unicut — 방송 다시보기에서 쇼츠·하이라이트 뽑기 (Windows 데스크톱 앱)",
   "scripts": {
