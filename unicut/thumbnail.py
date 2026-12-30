@@ -353,14 +353,12 @@ def _smooth_top_gradient(end_y_ratio: float = 0.24, steps: int = 12, max_alpha: 
 def _write_thumb_ass(path: Path, line1: str, line2: str, badge: str, vertical: bool, font: str) -> None:
     if vertical:
         w, h = 1080, 1920
-        b_sz, l1_sz, l2_sz = 64, 114, 148
-        b_mv, t_mv = 120, 215
-        b_ml = 56
+        l1_sz, l2_sz = 112, 148
+        t_mv = 230
     else:
         w, h = 1280, 720
-        b_sz, l1_sz, l2_sz = 48, 86, 114
-        b_mv, t_mv = 34, 42
-        b_ml = 44
+        l1_sz, l2_sz = 84, 112
+        t_mv = 48
 
     head = (
         "[Script Info]\nScriptType: v4.00+\nWrapStyle: 0\nScaledBorderAndShadow: yes\n"
@@ -369,17 +367,11 @@ def _write_thumb_ass(path: Path, line1: str, line2: str, badge: str, vertical: b
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
         "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, "
         "MarginV, Encoding\n"
-        # 강렬한 속보 레드 뱃지 + 형광 옐로우 글자 (시선 강탈)
-        f"Style: Badge,{font},{b_sz},&H0000F4FF,&H00FFFFFF,&H001212EE,&H90000000,-1,0,0,0,100,100,2,0,3,16,0,7,{b_ml},50,{b_mv},1\n"
-        # 1줄 초특대 흰색 + 2줄 강렬한 형광 옐로우/레드 임팩트 (두꺼운 검정 외곽선 16 + 깊은 그림자 7)
-        f"Style: Title,{font},{l2_sz},&H00FFFFFF,&H00FFFFFF,&H00000000,&HD8000000,-1,0,0,0,100,100,1,0,1,16,7,2,36,36,{t_mv},1\n"
-        # 자극 키워드 강조용 레드 박스 바 (2줄 뒤에 깔리는 포인트)
-        f"Style: ShockBar,{font},{l2_sz},&H0000F4FF,&H00FFFFFF,&H001010E8,&H90000000,-1,0,0,0,100,100,1,0,3,14,0,2,36,36,{t_mv},1\n\n"
+        # 촌스러운 빨간 네모 뱃지 제거 → 화면 전체 풀블리드 위에 세련되고 강렬한 2줄 타이포만 집중!
+        f"Style: Title,{font},{l2_sz},&H00FFFFFF,&H00FFFFFF,&H00000000,&HC8000000,-1,0,0,0,100,100,1,0,1,12,6,2,42,42,{t_mv},1\n\n"
         "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
     )
     ev = []
-    if badge.strip():
-        ev.append(f"Dialogue: 3,0:00:00.00,0:00:05.00,Badge,,0,0,0,,  {render.ass_escape(badge.strip())}  \n")
     if line1.strip() and line2.strip():
         body = (
             f"{{\\fs{l1_sz}}}{render.ass_escape(line1.strip())}"
@@ -387,7 +379,7 @@ def _write_thumb_ass(path: Path, line1: str, line2: str, badge: str, vertical: b
         )
         ev.append(f"Dialogue: 2,0:00:00.00,0:00:05.00,Title,,0,0,0,,{body}\n")
     elif line1.strip():
-        ev.append(f"Dialogue: 2,0:00:00.00,0:00:05.00,ShockBar,,0,0,0,,  {render.ass_escape(line1.strip())}  \n")
+        ev.append(f"Dialogue: 2,0:00:00.00,0:00:05.00,Title,,0,0,0,,{{\\c&H0000F4FF&}}{render.ass_escape(line1.strip())}{{\\r}}\n")
     path.write_text(head + "".join(ev), encoding="utf-8")
 
 
@@ -426,29 +418,17 @@ def render_thumbnail(
     _write_thumb_ass(ass_path, line1, line2, badge, vertical, font_name)
 
     tw, th = (1080, 1920) if vertical else (1280, 720)
-    if vertical:
-        # 가로 원본을 무리하게 3배 확대해 얼굴만 부담스럽게 잘리지 않도록, 1.35배 자연 확대 + 부드러운 상하 블러 배경 합성
-        if src_w > src_h:
-            cx = max(0.0, min(1.0, crop_x))
-            base_vf = (
-                f"split=2[tbg0][tfg0];"
-                f"[tbg0]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=26:2,eq=brightness=-0.18:saturation=1.2[tbg];"
-                f"[tfg0]crop=w='trunc(ih*3/4/2)*2':h=ih:x='(iw-ow)*{cx:.3f}':y=0,scale=1080:1440:flags=lanczos,setsar=1[tfg];"
-                f"[tbg][tfg]overlay=0:220,setsar=1"
-            )
-            use_complex_base = True
-        else:
-            base_vf = render.vertical_filter(src_w, src_h, crop_x)
-            use_complex_base = False
-    else:
-        base_vf = "scale=1280:720:force_original_aspect_ratio=increase:flags=lanczos,crop=1280:720,setsar=1"
-        use_complex_base = False
+    # 상하 끊기는 검은 띠 완전 제거 → 처음부터 끝까지 시원하게 꽉 찬 풀블리드 화면!
+    base_vf = (
+        render.vertical_filter(src_w, src_h, crop_x)
+        if vertical else
+        "scale=1280:720:force_original_aspect_ratio=increase:flags=lanczos,crop=1280:720,setsar=1"
+    )
+    use_complex_base = False
 
-    grad_bot = _smooth_bottom_gradient(0.55 if vertical else 0.50, steps=18, max_alpha=0.84)
-    grad_top = _smooth_top_gradient(0.24 if vertical else 0.22, steps=12, max_alpha=0.66)
-    # 자극적 고클릭 느낌: 강한 드라마틱 비네팅 + 레드 액센트 바 + 깊은 상하 그라데이션
-    red_accent = "drawbox=x=0:y=ih-18:w=iw:h=18:color=0xEE1818@0.95:t=fill"
-    frame_fx = f"vignette=PI/3.4,{grad_top},{grad_bot},{red_accent}"
+    grad_bot = _smooth_bottom_gradient(0.58 if vertical else 0.52, steps=20, max_alpha=0.80)
+    # 촌스러운 빨간 바·상단 검은 띠 없이 깔끔한 비네팅 + 하단 20단 초미세 그라데이션만!
+    frame_fx = f"vignette=PI/4.5,{grad_bot}"
 
     # 얼굴 검증된 U2-Netp 인물 누끼 + 굵은 흰색 스티커 테두리 시도
     cutout_ok = False
