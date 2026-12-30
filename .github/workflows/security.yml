@@ -55,12 +55,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Trivy 파일시스템 스캔 (HIGH, CRITICAL)
-        uses: aquasecurity/trivy-action@0.30.0
-        with:
-          scan-type: 'fs'
-          scan-ref: '.'
-          format: 'table'
-          severity: 'HIGH,CRITICAL'
-          ignore-unfixed: true
-          # 초기 도입 시 기존 의존성 이슈 확인 후 exit-code를 '1'로 전환하세요.
-          exit-code: '0'
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/repo" \
+            ghcr.io/aquasecurity/trivy:latest fs \
+            --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 /repo
