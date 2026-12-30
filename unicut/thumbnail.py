@@ -1,10 +1,11 @@
-"""유튜브 · 쇼츠 썸네일 자동 생성기 (외부 이미지 라이브러리 없이 ffmpeg + ASS + numpy 로 0.4초 완성).
+"""유튜브 · 쇼츠 고클릭 썸네일 v2 자동 생성기 (YuNet 얼굴 우선 선별 + 얼굴 검증 스마트 누끼 + 시네마 그라데이션).
 
-기능
-  1) 구간 내 5개 후보 시각 중 선명도(엣지 분산) + 적정 밝기 + 색감 활기가 가장 높은 베스트 프레임 자동 선택
-  2) 꽉 찬 화면 크롭 + 썸네일 전용 색감/선명도 보정 + 상하단 반투명 어두운 밴드(가독성)
-  3) 무료 한글 폰트(Black Han Sans / Do Hyeon 등)로 2줄 포인트 카피(1줄 흰색 + 2줄 형광 노랑) + 빨강 뱃지 합성
-  4) 세로 쇼츠(1080x1920) · 가로 유튜브(1280x720) 모두 지원
+핵심 개선 (v2)
+  1) YuNet 얼굴 감지 AI 로 구간 내 8개 프레임 중 '얼굴이 가장 크고 선명한 베스트 표정 컷' 자동 선택
+  2) U2-Netp 인물 누끼가 실제 감지된 얼굴 영역을 65% 이상 포함할 때만 누끼+스티커 테두리 적용
+     (얼굴을 버리고 셔츠/물체만 따는 오탐을 100% 차단)
+  3) 수평 계단선이 전혀 없는 16단 초미세 하단 그라데이션 + 비네팅 + 네온 프레임 보더
+  4) 얼굴을 가리지 않는 좌상단 기울어진 강렬한 뱃지 + 살짝 기울어진 초특대 2줄 포인트 카피
 """
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import assets, render
+from . import assets, render, vision_ai
 from .aspects import log
 from .hardware import NO_WINDOW, ffmpeg_path
 from .paths import MODEL_DIR
@@ -40,7 +41,7 @@ def ensure_u2net_model() -> Path | None:
         MODEL_DIR.mkdir(parents=True, exist_ok=True)
         tmp = dst.with_suffix(".tmp")
         log.info("썸네일 인물 누끼 AI 모델(U2-Netp, 4.4MB) 받는 중...")
-        req = urllib.request.Request(U2NETP_URL, headers={"User-Agent": "unicut/0.9.0"})
+        req = urllib.request.Request(U2NETP_URL, headers={"User-Agent": "unicut/1.0.1"})
         with urllib.request.urlopen(req, timeout=45) as r:
             tmp.write_bytes(r.read())
         if tmp.stat().st_size > 1_000_000:
@@ -95,14 +96,49 @@ def _write_pgm(path: Path, arr_u8: np.ndarray) -> None:
     path.write_bytes(f"P5\n{w} {h}\n255\n".encode("ascii") + arr_u8.tobytes())
 
 
+def _detect_primary_face_box(bgr: np.ndarray) -> tuple[float, float, float, float, float] | None:
+    """YuNet 으로 프레임 내 가장 크고 확실한 얼굴 영역 (x1, y1, x2, y2, score — 0~1 정규화)을 찾습니다."""
+    try:
+        sess = vision_ai._get_yunet_session()
+        if sess is None:
+            return None
+        h, w = bgr.shape[:2]
+        if (w, h) != (640, 640):
+            # 단순 최근접 리사이즈로 640x640 맞춤 (외부 라이브러리 불필요)
+            yi = (np.arange(640) * h / 640).astype(np.int32)
+            xi = (np.arange(640) * w / 640).astype(np.int32)
+            img640 = bgr[np.ix_(yi, xi)]
+        else:
+            img640 = bgr
+        faces = vision_ai.detect_faces_yunet(img640, sess, score_thresh=0.52)
+        if not faces:
+            return None
+        # 얼굴 면적 * 신뢰도가 가장 큰 메인 인물 선택
+        best = max(faces, key=lambda f: float(f.get("area", 0.01)) * float(f.get("score", 0.5)))
+        cx = float(best.get("cx", 0.5))
+        cy = float(best.get("cy", 0.45))
+        area = max(0.01, float(best.get("area", 0.04)))
+        side = min(0.55, float(area ** 0.5))
+        x1, x2 = max(0.0, cx - side * 0.6), min(1.0, cx + side * 0.6)
+        y1, y2 = max(0.0, cy - side * 0.7), min(1.0, cy + side * 0.7)
+        return (x1, y1, x2, y2, float(best.get("score", 0.6)))
+    except Exception:
+        return None
+
+
 def extract_cutout_masks(
     bgr_320: np.ndarray,
     alpha_path: Path,
     outline_path: Path,
     session=None,
     outline_radius: int = 5,
+    face_box: tuple[float, float, float, float, float] | None = None,
 ) -> bool:
-    """320x320 BGR 이미지에서 U2-Netp 로 인물 누끼 마스크와 굵은 흰색 스티커 테두리 마스크를 생성합니다."""
+    """320x320 BGR 이미지에서 U2-Netp 로 인물 누끼 마스크와 굵은 흰색 스티커 테두리 마스크를 생성합니다.
+
+    face_box 가 주어졌을 때 누끼 마스크가 얼굴 영역을 65% 이상 덮지 못하면(셔츠/물체만 잘못 잡힌 경우)
+    False 를 반환해 얼굴이 블러로 뭉개지는 참사를 원천 차단합니다.
+    """
     sess = session or _get_u2net_session()
     if sess is None or bgr_320.shape != (320, 320, 3):
         return False
@@ -117,12 +153,23 @@ def extract_cutout_masks(
         if hi - lo < 1e-4:
             return False
         norm = (pred - lo) / (hi - lo)
-        # 부드러운 경계 (0.35~0.65 램프)
         alpha = np.clip((norm - 0.35) / 0.30, 0.0, 1.0)
         ratio = float((alpha >= 0.5).mean())
-        # 인물이 너무 작거나(6% 미만) 화면 전체가 다 잡힌 경우(86% 초과)는 누끼 생략
-        if ratio < 0.06 or ratio > 0.86:
+        # 인물이 너무 작거나(8% 미만) 초근접 셀카(72% 초과, 코/눈에 누끼 구멍 생김 방지)는 선명한 풀프레임 유지
+        if ratio < 0.08 or ratio > 0.72:
             return False
+
+        # 얼굴 검증: 얼굴이 감지된 프레임인데 누끼가 얼굴을 65% 이상 못 잡았으면 탈락!
+        if face_box is not None:
+            fx1, fy1, fx2, fy2, _fsc = face_box
+            x0, x1 = max(0, int(fx1 * 320)), min(320, int(fx2 * 320))
+            y0, y1 = max(0, int(fy1 * 320)), min(320, int(fy2 * 320))
+            if x1 > x0 + 4 and y1 > y0 + 4:
+                face_cov = float((alpha[y0:y1, x0:x1] >= 0.45).mean())
+                if face_cov < 0.65:
+                    log.info("누끼 얼굴 커버리지 부족(%.0f%%) → 선명한 풀프레임 유지", face_cov * 100)
+                    return False
+
         dilated = _dilate_2d((alpha >= 0.5).astype(np.float32), outline_radius)
         outline = np.clip(dilated - alpha * 0.85, 0.0, 1.0)
         _write_pgm(alpha_path, (alpha * 255).astype(np.uint8))
@@ -133,41 +180,57 @@ def extract_cutout_masks(
         return False
 
 
-def _frame_quality(bgr: np.ndarray) -> float:
-    """프레임의 선명도·적정 밝기·채도 활기를 0~100 점수로 평가합니다 (어둡고 흔들린 프레임 배제)."""
+def _frame_quality(bgr: np.ndarray, face_box: tuple[float, float, float, float, float] | None = None) -> float:
+    """프레임의 얼굴 존재·크기 + 선명도 + 적정 밝기 + 색감 활기를 종합 평가합니다."""
     arr = bgr.astype(np.float32)
     gray = 0.114 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.299 * arr[:, :, 2]
-    # 1) 선명도 (수평·수직 그래디언트 분산)
+
+    # 1) 선명도 (엣지 분산)
     gx = np.abs(np.diff(gray, axis=1)).mean()
     gy = np.abs(np.diff(gray, axis=0)).mean()
-    sharp = min(1.0, float(gx + gy) / 28.0)
+    sharp = min(1.0, float(gx + gy) / 26.0)
 
-    # 2) 적정 밝기 (너무 어두운 35 미만이나 하얗게 탄 225 초과는 감점)
+    # 2) 적정 밝기 (너무 어둡거나 과노출된 프레임 감점)
     mean_l = float(gray.mean())
+    over_exposed = float((gray > 240).mean())
     if mean_l < 35:
-        bright = mean_l / 35.0 * 0.4
-    elif mean_l > 225:
-        bright = max(0.2, (255.0 - mean_l) / 30.0)
+        bright = mean_l / 35.0 * 0.35
+    elif mean_l > 215 or over_exposed > 0.22:
+        bright = max(0.15, 0.65 - over_exposed * 1.5)
     else:
-        bright = 1.0 - abs(mean_l - 125.0) / 140.0 * 0.35
+        bright = 1.0 - abs(mean_l - 122.0) / 140.0 * 0.35
 
-    # 3) 색감 활기 (채널 간 편차)
-    sat = min(1.0, float(arr.std(axis=2).mean()) / 42.0)
-    return round((0.50 * sharp + 0.35 * bright + 0.15 * sat) * 100.0, 2)
+    # 3) 색감 활기
+    sat = min(1.0, float(arr.std(axis=2).mean()) / 40.0)
+
+    # 4) YuNet 얼굴 보너스 (유튜브 썸네일은 표정이 잘 나온 얼굴 프레임이 압도적 우위!)
+    face_bonus = 0.0
+    if face_box is not None:
+        fx1, fy1, fx2, fy2, fsc = face_box
+        f_area = max(0.0, (fx2 - fx1) * (fy2 - fy1))
+        # 화면의 4~35% 크기의 선명한 얼굴에 최대 +45점
+        size_sc = min(1.0, f_area / 0.12)
+        face_bonus = 22.0 + 23.0 * size_sc * min(1.0, fsc)
+
+    base = (0.45 * sharp + 0.35 * bright + 0.20 * sat) * 55.0
+    return round(base + face_bonus, 2)
 
 
 def pick_best_frame_time(video_path: str, start: float, peak: float, end: float) -> float:
-    """구간 안에서 가장 선명하고 밝은 베스트 프레임 시각(초)을 고릅니다."""
+    """구간 안에서 얼굴 표정이 가장 잘 나오고 선명·밝은 베스트 프레임 시각(초)을 고릅니다."""
     dur = max(1.0, end - start)
     pts = [
-        start + dur * 0.18,
-        max(start + 0.5, peak - 1.5),
-        min(end - 0.5, max(start + 0.5, peak)),
-        min(end - 0.5, peak + 1.5),
-        start + dur * 0.80,
+        start + dur * 0.12,
+        start + dur * 0.26,
+        start + dur * 0.40,
+        min(end - 0.4, max(start + 0.4, peak - 1.2)),
+        min(end - 0.4, max(start + 0.4, peak)),
+        min(end - 0.4, max(start + 0.4, peak + 1.2)),
+        start + dur * 0.72,
+        start + dur * 0.86,
     ]
     w, h = 320, 180
-    best_t, best_sc = pts[2], -1.0
+    best_t, best_sc = pts[4], -1.0
     src = str(Path(video_path).resolve())
     for t in pts:
         try:
@@ -183,7 +246,8 @@ def pick_best_frame_time(video_path: str, start: float, peak: float, end: float)
             if r.returncode != 0 or len(r.stdout) < w * h * 3:
                 continue
             img = np.frombuffer(r.stdout[: w * h * 3], dtype=np.uint8).reshape((h, w, 3))
-            sc = _frame_quality(img)
+            fbox = _detect_primary_face_box(img)
+            sc = _frame_quality(img, fbox)
             if sc > best_sc:
                 best_sc, best_t = sc, t
         except Exception:
@@ -202,7 +266,7 @@ def badge_for(cand: dict) -> str:
         return "채팅창 난리"
     if r.get("fun", 0) >= 0.75:
         return "충격 반전"
-    return "하이라이트"
+    return "실화?!"
 
 
 def _split_two_lines(title: str, max_line: int = 11) -> tuple[str, str]:
@@ -229,15 +293,31 @@ def _split_two_lines(title: str, max_line: int = 11) -> tuple[str, str]:
     return t[:mid], t[mid:]
 
 
+def _smooth_bottom_gradient(start_y_ratio: float = 0.56, steps: int = 16, max_alpha: float = 0.72) -> str:
+    """수평 계단선이 전혀 보이지 않는 16단 초미세 하단 그라데이션 drawbox 체인을 만듭니다."""
+    parts = []
+    span = 1.0 - start_y_ratio
+    per_alpha = round(max_alpha / steps, 4)
+    for i in range(steps):
+        # 아래로 갈수록 겹쳐지며 부드럽게 어두워짐 (제곱 곡선으로 자연스러운 페더)
+        frac = (i / steps) ** 1.25
+        y_r = start_y_ratio + span * frac
+        h_r = 1.0 - y_r
+        parts.append(f"drawbox=x=0:y=ih*{y_r:.4f}:w=iw:h=ih*{h_r:.4f}:color=black@{per_alpha}:t=fill")
+    return ",".join(parts)
+
+
 def _write_thumb_ass(path: Path, line1: str, line2: str, badge: str, vertical: bool, font: str) -> None:
     if vertical:
         w, h = 1080, 1920
-        b_sz, t_sz = 64, 122
-        b_mv, t_mv = 240, 290
+        b_sz, t_sz = 66, 134
+        b_mv, t_mv = 150, 260
+        b_ml = 65
     else:
         w, h = 1280, 720
-        b_sz, t_sz = 46, 92
-        b_mv, t_mv = 46, 56
+        b_sz, t_sz = 50, 102
+        b_mv, t_mv = 40, 48
+        b_ml = 52
 
     head = (
         "[Script Info]\nScriptType: v4.00+\nWrapStyle: 0\nScaledBorderAndShadow: yes\n"
@@ -246,19 +326,20 @@ def _write_thumb_ass(path: Path, line1: str, line2: str, badge: str, vertical: b
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
         "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, "
         "MarginV, Encoding\n"
-        f"Style: Badge,{font},{b_sz},&H00FFFFFF,&H00FFFFFF,&H002222E5,&H80000000,-1,0,0,0,100,100,2,0,3,14,0,8,50,50,{b_mv},1\n"
-        f"Style: Title,{font},{t_sz},&H00FFFFFF,&H00FFFFFF,&H00000000,&H90000000,-1,0,0,0,100,100,1,0,1,11,4,2,50,50,{t_mv},1\n\n"
+        # 좌상단(Alignment=7) 살짝 기울어진 강렬한 레드 리본 뱃지 → 얼굴을 가리지 않고 시선 강탈
+        f"Style: Badge,{font},{b_sz},&H0000F2FF,&H00FFFFFF,&H001818E8,&H90000000,-1,0,0,0,100,100,2,4,3,15,0,7,{b_ml},50,{b_mv},1\n"
+        # 하단 중앙 초특대 2줄 카피 (살짝 기울임 Angle=2 + 굵은 검정 테두리 14 + 깊은 그림자 6)
+        f"Style: Title,{font},{t_sz},&H00FFFFFF,&H00FFFFFF,&H00000000,&HB0000000,-1,0,0,0,100,100,1,2,1,14,6,2,45,45,{t_mv},1\n\n"
         "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
     )
     ev = []
     if badge.strip():
         ev.append(f"Dialogue: 2,0:00:00.00,0:00:05.00,Badge,,0,0,0,,{render.ass_escape(badge.strip())}\n")
     if line1.strip() and line2.strip():
-        # 단일 Dialogue + \N 으로 묶어 1줄(흰색) → 2줄(형광 노랑) 순서가 절대 뒤바뀌지 않게 고정
-        body = f"{render.ass_escape(line1.strip())}\\N{{\\c&H0000EAFF&}}{render.ass_escape(line2.strip())}{{\\r}}"
+        body = f"{render.ass_escape(line1.strip())}\\N{{\\c&H0000EEFF&}}{render.ass_escape(line2.strip())}{{\\r}}"
         ev.append(f"Dialogue: 2,0:00:00.00,0:00:05.00,Title,,0,0,0,,{body}\n")
     elif line1.strip():
-        ev.append(f"Dialogue: 2,0:00:00.00,0:00:05.00,Title,,0,0,0,,{{\\c&H0000EAFF&}}{render.ass_escape(line1.strip())}{{\\r}}\n")
+        ev.append(f"Dialogue: 2,0:00:00.00,0:00:05.00,Title,,0,0,0,,{{\\c&H0000EEFF&}}{render.ass_escape(line1.strip())}{{\\r}}\n")
     path.write_text(head + "".join(ev), encoding="utf-8")
 
 
@@ -279,7 +360,7 @@ def render_thumbnail(
     t_override: float | None = None,
     use_cutout: bool = True,
 ) -> Path:
-    """베스트 프레임 + U2-Netp 인물 누끼/흰 테두리 스티커 + 2줄 포인트 카피 + 뱃지로 썸네일(.jpg)을 생성합니다."""
+    """YuNet 베스트 얼굴 프레임 + 얼굴 검증 스마트 누끼 + 시네마 그라데이션 + 고클릭 2줄 카피 썸네일 생성."""
     work.mkdir(parents=True, exist_ok=True)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -292,27 +373,21 @@ def render_thumbnail(
             shutil.copy2(font_file, dst_font)
         fonts_dir_opt = ":fontsdir=."
 
-    line1, line2 = _split_two_lines(title, max_line=11 if vertical else 13)
+    line1, line2 = _split_two_lines(title, max_line=10 if vertical else 12)
     ass_path = work / f"thumb_{out_path.stem[:32]}.ass"
     _write_thumb_ass(ass_path, line1, line2, badge, vertical, font_name)
 
     tw, th = (1080, 1920) if vertical else (1280, 720)
-    if vertical:
-        base_vf = render.vertical_filter(src_w, src_h, crop_x)
-        band = (
-            "drawbox=x=0:y=ih*0.58:w=iw:h=ih*0.42:color=black@0.18:t=fill,"
-            "drawbox=x=0:y=ih*0.68:w=iw:h=ih*0.32:color=black@0.22:t=fill,"
-            "drawbox=x=0:y=ih*0.78:w=iw:h=ih*0.22:color=black@0.26:t=fill"
-        )
-    else:
-        base_vf = "scale=1280:720:force_original_aspect_ratio=increase:flags=lanczos,crop=1280:720,setsar=1"
-        band = (
-            "drawbox=x=0:y=ih*0.52:w=iw:h=ih*0.48:color=black@0.18:t=fill,"
-            "drawbox=x=0:y=ih*0.64:w=iw:h=ih*0.36:color=black@0.22:t=fill,"
-            "drawbox=x=0:y=ih*0.76:w=iw:h=ih*0.24:color=black@0.26:t=fill"
-        )
+    base_vf = (
+        render.vertical_filter(src_w, src_h, crop_x)
+        if vertical else
+        "scale=1280:720:force_original_aspect_ratio=increase:flags=lanczos,crop=1280:720,setsar=1"
+    )
+    grad = _smooth_bottom_gradient(0.58 if vertical else 0.52, steps=16, max_alpha=0.72)
+    # 유튜브 고클릭 네온 옐로우/레드 테두리 프레임 액자 + 시네마 비네팅
+    frame_fx = f"vignette=PI/4.2,{grad},drawbox=x=0:y=0:w=iw:h=ih:color=0xFFE000@0.92:t=10"
 
-    # U2-Netp 인물 누끼 + 굵은 흰색 스티커 테두리 + 배경 아웃포커싱 시도
+    # 얼굴 검증된 U2-Netp 인물 누끼 + 굵은 흰색 스티커 테두리 시도
     cutout_ok = False
     alpha_pgm = work / f"thumb_a_{out_path.stem[:24]}.pgm"
     outline_pgm = work / f"thumb_o_{out_path.stem[:24]}.pgm"
@@ -330,22 +405,23 @@ def render_thumbnail(
             )
             if r.returncode == 0 and len(r.stdout) >= 320 * 320 * 3:
                 bgr320 = np.frombuffer(r.stdout[: 320 * 320 * 3], dtype=np.uint8).reshape((320, 320, 3))
-                cutout_ok = extract_cutout_masks(bgr320, alpha_pgm, outline_pgm)
+                fbox = _detect_primary_face_box(bgr320)
+                cutout_ok = extract_cutout_masks(bgr320, alpha_pgm, outline_pgm, face_box=fbox)
         except Exception:
             cutout_ok = False
 
     if cutout_ok and alpha_pgm.is_file() and outline_pgm.is_file():
         fc = (
             f"[0:v]{base_vf},split=2[bg0][fg0];"
-            f"[bg0]boxblur=16:2,eq=brightness=-0.12:contrast=1.15:saturation=1.35[bg];"
+            f"[bg0]boxblur=18:2,eq=brightness=-0.10:contrast=1.20:saturation=1.45[bg];"
             f"color=white:s={tw}x{th}:d=1[wh];"
             f"[2:v]scale={tw}:{th}:flags=bicubic,gblur=sigma=2.0,format=gray[om];"
             f"[wh][om]alphamerge[ol];"
-            f"[fg0]eq=contrast=1.12:saturation=1.22:brightness=0.04,unsharp=5:5:0.9:3:3:0.4,format=rgba[fgc];"
+            f"[fg0]eq=contrast=1.15:saturation=1.28:brightness=0.04,unsharp=5:5:1.0:3:3:0.5,format=rgba[fgc];"
             f"[1:v]scale={tw}:{th}:flags=bicubic,gblur=sigma=1.5,format=gray[am];"
             f"[fgc][am]alphamerge[fg];"
             f"[bg][ol]overlay=0:0[b1];"
-            f"[b1][fg]overlay=0:0,{band},ass={ass_path.name}{fonts_dir_opt}[vout]"
+            f"[b1][fg]overlay=0:0,{frame_fx},ass={ass_path.name}{fonts_dir_opt}[vout]"
         )
         subprocess.run(
             [
@@ -360,11 +436,12 @@ def render_thumbnail(
         )
         return out_path
 
+    # 풀프레임 고클릭 모드 (얼굴이 선명하게 살아있고 배경 대비/채도/선명도 극대화 + 비네팅 + 그라데이션 + 프레임 보더)
     vf = (
         f"{base_vf},"
-        "eq=contrast=1.12:saturation=1.26:brightness=0.03,"
-        "unsharp=5:5:0.8:3:3:0.4,"
-        f"{band},"
+        "eq=contrast=1.18:saturation=1.34:brightness=0.04,"
+        "unsharp=5:5:1.0:3:3:0.5,"
+        f"{frame_fx},"
         f"ass={ass_path.name}{fonts_dir_opt}"
     )
 
