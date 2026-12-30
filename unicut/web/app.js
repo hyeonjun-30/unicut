@@ -510,6 +510,7 @@
           '<button class="btn sm ghost" data-act="e-">끝 −1초</button><button class="btn sm ghost" data-act="e+">+1초</button>' +
           (c.kind === "short" && !vertical() ? '<span class="sep"></span><label class="small muted">자를 위치 <input type="range" min="0" max="1" step="0.01" value="' + c.crop_x + '" data-act="crop"></label>' : "") +
           (c.kind === "short" ? '<div class="pathrow mt-s" style="width:100%"><input class="input" data-act="title" value="' + esc(c.title || "") + '" placeholder="상단 제목 띠 · 썸네일 문구 (비우면 자동 추천)"><button class="btn sm" type="button" data-act="aititle">AI 제목 추천</button><button class="btn sm" type="button" data-act="thumb">썸네일 만들기</button></div><div class="inline mt-s" id="ait-' + c.id + '"></div><div class="mt-s" id="thb-' + c.id + '"></div>' : '<div class="inline mt-s" style="width:100%"><button class="btn sm" type="button" data-act="thumb">가로 썸네일 만들기</button></div><div class="mt-s" id="thb-' + c.id + '"></div>') +
+          '<div class="pathrow mt-s" style="width:100%"><input class="input" id="nl-' + c.id + '" placeholder="말로 편집: 예) 앞 2초 잘라, 1.15배속, 잡음 제거, NG 삭제, 배너 \'호치민 1군\', 아웃트로"><button class="btn sm" type="button" data-act="nledit">말로 적용</button></div>' +
           '<div class="inline mt-s" style="width:100%;flex-wrap:wrap">' +
             '<label class="small muted">배속 <select class="input" style="width:auto;display:inline-block" data-act="speed">' +
               '<option value="1"' + (spd === 1 ? " selected" : "") + '>1.0x</option>' +
@@ -520,6 +521,7 @@
             '<button class="btn sm ghost" type="button" data-act="cut-out">여기까지 빼기</button>' +
           "</div>" +
           (cutChips ? '<div class="inline mt-s" style="width:100%;flex-wrap:wrap"><span class="small dim">뺀 구간:</span>' + cutChips + "</div>" : "") +
+          '<div class="pathrow mt-s" style="width:100%"><input class="input" id="nl-' + c.id + '" placeholder="말로 편집: 예) 앞 2초 잘라, 1.15배속, 잡음 제거, NG 삭제, 배너 \'호치민 1군\', 아웃트로"><button class="btn sm" type="button" data-act="nledit">말로 적용</button></div>' +
           '<div class="inline mt-s" style="width:100%;flex-wrap:wrap">' +
             '<select class="input" style="width:auto;display:inline-block" id="sfx-sel-' + c.id + '">' + sfxOpts + "</select>" +
             '<button class="btn sm ghost" type="button" data-act="sfx-play">▶ 미리듣기</button>' +
@@ -530,7 +532,11 @@
       var aiTags = (c.reasons && c.reasons.face_crop ? '<span class="tag">얼굴 맞춤</span>' : "") +
         (c.reasons && c.reasons.laugh >= 0.35 ? '<span class="tag">웃음</span>' : "") +
         (c.reasons && c.reasons.excite >= 0.35 ? '<span class="tag">환호</span>' : "") +
-        (c.reasons && c.reasons.bgm_warn ? '<span class="tag">BGM 주의</span>' : "");
+        (c.reasons && c.reasons.bgm_warn ? '<span class="tag">BGM 주의</span>' : "") +
+        (ops.denoise ? '<span class="tag">잡음제거</span>' : "") +
+        (ops.ng_cut ? '<span class="tag">NG삭제</span>' : "") +
+        (ops.lower_third ? '<span class="tag">배너</span>' : "") +
+        (ops.outro ? '<span class="tag">아웃트로</span>' : "");
       return '<div class="cand' + (sel ? " sel" : "") + (c.picked ? " picked" : "") + '" data-id="' + c.id + '">' +
         '<div class="cand-top"><span class="rank">' + c.rank + '</span><span class="time">' + clock(c.start) + " – " + clock(c.end) +
           '</span><span class="len">' + Math.round(c.end - c.start) + "초</span>" +
@@ -598,6 +604,20 @@
     if (act === "pick") { setPicked(c, el.checked); drawCands(); drawTimeline(); return; }
     if (act === "crop") { c.crop_x = Number(el.value); layout(); saveCand(c, { crop_x: c.crop_x }); return; }
     if (act === "title") { c.title = el.value.slice(0, 40); saveCand(c, { title: c.title }); return; }
+    if (act === "nledit") {
+      var inp = $("#nl-" + c.id);
+      var cmd = inp ? inp.value.trim() : "";
+      if (!cmd) { toast("편집 명령을 적어주세요. 예) 1.15배속, 잡음 제거, NG 삭제, 아웃트로", true); return; }
+      busy(el, async function () {
+        var r = await api("POST", "/api/candidates/" + c.id + "/nl-edit", { command: cmd });
+        if (r.candidate) {
+          Object.assign(c, r.candidate);
+          drawCands(); drawTimeline(); layout();
+        }
+        toast("적용됨: " + (r.notes || []).join(" · "));
+      });
+      return;
+    }
     if (act === "thumb") {
       busy(el, async function () {
         var fontId = $("#x-font") ? $("#x-font").value : "blackhansans";

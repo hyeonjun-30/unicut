@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 
 import time
 
-from . import analyze, assets, captions, db, export_xml, fetcher, hardware, learner, llm, presets, sfx, thumbnail, watcher, worker
+from . import analyze, assets, captions, db, export_xml, fetcher, hardware, learner, llm, nl_edit, presets, sfx, thumbnail, watcher, worker
 from .aspects import UnicutError, log, safe_api
 from .paths import DOWNLOAD_DIR, OUTPUT_DIR, WEB_DIR, WORK_DIR
 
@@ -310,6 +310,21 @@ def edit_candidate(cid: int, body: dict):
     if "start" in body and "end" in body and float(body["end"]) - float(body["start"]) < 3:
         raise UnicutError("구간이 너무 짧습니다.", "3초 이상으로 잡아주세요.")
     return ok(candidate=db.update_candidate(cid, **body))
+
+
+@app.post("/api/candidates/{cid}/nl-edit")
+@safe_api
+def nl_edit_candidate(cid: int, body: dict | None = None):
+    """말로 시키는 AI 편집 명령(배속·앞뒤컷·잡음제거·NG삭제·모션배너·구독아웃트로)을 즉시 반영합니다."""
+    c = db.get_candidate(cid)
+    if not c:
+        raise UnicutError("없는 후보입니다.")
+    cmd = str((body or {}).get("command") or "").strip()
+    changes, notes = nl_edit.parse_edit_command(cmd, c)
+    if not changes:
+        raise UnicutError("인식된 편집 명령이 없습니다.", "예) 앞 2초 잘라, 1.15배속, 잡음 제거, NG 삭제, 배너 '호치민 1군', 아웃트로")
+    updated = db.update_candidate(cid, **changes)
+    return ok(candidate=updated, notes=notes)
 
 
 @app.post("/api/candidates/{cid}/thumbnail")

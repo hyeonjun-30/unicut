@@ -149,8 +149,10 @@ def write_ass(
     total_dur: float = 0.0,
     hook_dur: float = 0.0,
     callout: tuple[float, float, str] | None = None,
+    lower_third: str = "",
+    outro: bool = False,
 ) -> None:
-    """ASS 자막 파일을 만듭니다. 기존 (s, e, text) 튜플과 단어 타이밍 dict 리스트를 모두 지원합니다."""
+    """ASS 자막 및 경량 모션 그래픽(장소 배너·구독 아웃트로) 파일을 만듭니다."""
     if style not in SHORT_STYLES:
         style = "clean"
 
@@ -177,7 +179,9 @@ def write_ass(
         f"Style: Main,{font},{size},&H00FFFFFF,&H00FFFFFF,&H00000000,{back},-1,0,0,0,100,100,0,0,{border},{outline},{shadow},2,60,60,{margin_v},1\n"
         f"Style: TopTitle,{font},58,&H0000EAFF,&H00FFFFFF,&H00000000,&HC0101014,-1,0,0,0,100,100,1,0,3,10,0,8,70,70,130,1\n"
         f"Style: HookTag,{font},48,&H00FFFFFF,&H00FFFFFF,&H002F48E5,&H80000000,-1,0,0,0,100,100,1,0,3,10,0,8,70,70,320,1\n"
-        f"Style: Callout,{font},56,&H0088FFAA,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,6,2,8,70,70,410,1\n\n"
+        f"Style: Callout,{font},56,&H0088FFAA,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,6,2,8,70,70,410,1\n"
+        f"Style: LowerThird,{font},44,&H00FFFFFF,&H00FFFFFF,&H00D04020,&HB0121216,-1,0,0,0,100,100,1,0,3,10,0,1,60,60,260,1\n"
+        f"Style: Outro,{font},54,&H00FFFFFF,&H00FFFFFF,&H002222E5,&H90000000,-1,0,0,0,100,100,2,0,3,14,0,2,60,60,220,1\n\n"
         "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
     )
 
@@ -189,11 +193,22 @@ def write_ass(
     # 맨 앞 1.5초 훅 예고 태그
     if vertical and hook_dur > 0.2:
         ev.append(f"Dialogue: 2,0:00:00.00,{ass_time(hook_dur)},HookTag,,0,0,0,,잠시 후 하이라이트\n")
-    # 피크 순간 예능 괄호 추임새 자막
+    # 피크 순간 편집자 1인칭 드립 자막
     if vertical and callout and callout[1] > callout[0] and callout[2].strip():
         cs, ce, ct = callout
         pop_tag = r"{\fscx85\fscy85\t(0,90,\fscx108\fscy108)\t(90,170,\fscx100\fscy100)}"
         ev.append(f"Dialogue: 1,{ass_time(cs)},{ass_time(ce)},Callout,,0,0,0,,{pop_tag}{ass_escape(ct)}\n")
+    # 좌측 슬라이드 인 장소/화자 모션 배너 (로워서드)
+    if vertical and lower_third.strip():
+        lt_s = max(0.3, hook_dur + 0.2)
+        lt_e = min(max(total_dur, lt_s + 3.5), lt_s + 3.8)
+        lt_tag = r"{\move(-280,1640,70,1640,0,320)\fad(200,350)}"
+        ev.append(f"Dialogue: 2,{ass_time(lt_s)},{ass_time(lt_e)},LowerThird,,0,0,0,,{lt_tag}LIVE | {ass_escape(lower_third.strip())}\n")
+    # 마지막 2.2초 구독·좋아요 아웃트로 모션 카드
+    if vertical and outro and total_dur >= 5.0:
+        os_t = max(0.5, total_dur - 2.2)
+        o_tag = r"{\fscx85\fscy85\t(0,160,\fscx105\fscy105)\t(160,260,\fscx100\fscy100)\fad(180,220)}"
+        ev.append(f"Dialogue: 2,{ass_time(os_t)},{ass_time(total_dur)},Outro,,0,0,0,,{o_tag}구독 · 좋아요 알림설정\n")
 
     for item in lines:
         if isinstance(item, dict):
@@ -310,6 +325,34 @@ def compute_jump_keeps(
     return [(round(x[0], 2), round(x[1], 2)) for x in raw]
 
 
+_FILLER_ONLY = {
+    "어", "음", "그", "저", "저기", "아", "에", "으음", "어어", "그게", "뭐지", "잠시만",
+    "어...", "음...", "그...", "저...", "아...",
+}
+
+
+def detect_ng_cuts(lines: list[dict] | None) -> list[list[float]]:
+    """Ghost Editor 컨셉 — 단독 필러("어..", "음..") 및 말더듬 재시작 NG 구간을 자동 감지합니다."""
+    if not lines or len(lines) < 2:
+        return []
+    cuts: list[list[float]] = []
+    for i, ln in enumerate(lines):
+        txt = re.sub(r"[,.!?~…\s]+", "", (ln.get("text") or "").strip())
+        s, e = float(ln.get("start", 0)), float(ln.get("end", 0))
+        if e - s < 0.25:
+            continue
+        # 1) 의미 없는 단독 필러 ("어", "음", "그" 등)
+        if txt in _FILLER_ONLY:
+            cuts.append([round(s, 2), round(e, 2)])
+            continue
+        # 2) 말더듬 재시작: 바로 다음 문장이 같은 4글자 이상으로 다시 시작하면 앞쪽 버벅임 구간 제거
+        if i + 1 < len(lines) and len(txt) >= 4:
+            nxt_txt = re.sub(r"[,.!?~…\s]+", "", (lines[i + 1].get("text") or "").strip())
+            if len(nxt_txt) >= len(txt) and nxt_txt.startswith(txt[:4]) and (float(lines[i + 1]["start"]) - e) <= 1.2:
+                cuts.append([round(s, 2), round(e, 2)])
+    return cuts
+
+
 def subtract_cuts(keeps: list[tuple[float, float]], cuts: list | None, a: float) -> list[tuple[float, float]]:
     """유지 구간(keeps, 상대 초)에서 사용자가 중간에 잘라낸 구간(cuts, 원본 초)을 뺍니다."""
     if not cuts or not keeps:
@@ -421,9 +464,16 @@ def render_short(
     peak_rel = max(0.0, min(dur, float(cand.get("peak", a + dur * 0.5)) - a))
 
     edit_ops = cand.get("edit_ops") if isinstance(cand.get("edit_ops"), dict) else {}
-    user_cuts = edit_ops.get("cuts") or []
+    user_cuts = list(edit_ops.get("cuts") or [])
+    if edit_ops.get("ng_cut"):
+        user_cuts.extend(detect_ng_cuts(lines))
     speed = max(0.75, min(2.0, float(edit_ops.get("speed") or 1.0)))
     user_sfx = edit_ops.get("sfx") or []
+    denoise = bool(edit_ops.get("denoise"))
+    bright_adj = float(edit_ops.get("bright") or 0.0)
+    sharpen = bool(edit_ops.get("sharpen"))
+    lower_third = str(edit_ops.get("lower_third") or "").strip()
+    outro_on = bool(edit_ops.get("outro"))
 
     # 1) 대사/무음 자동 점프컷 + 사용자가 중간에 잘라낸 구간(cuts) 제외
     keeps = compute_jump_keeps(vad_spans, a, b, lines=lines) if jumpcut else [(0.0, dur)]
@@ -474,9 +524,9 @@ def render_short(
         if ce - cs >= 0.8:
             callout = (round(cs, 2), round(ce, 2), _callout_for(cand, lines))
 
-    # 3) 자막 ASS 생성
+    # 3) 자막 ASS 및 모션 그래픽 생성
     ass_name = ""
-    need_ass = (subtitles and bool(rich)) or bool(title_txt) or (hook_dur > 0.2) or (callout is not None)
+    need_ass = (subtitles and bool(rich)) or bool(title_txt) or (hook_dur > 0.2) or (callout is not None) or bool(lower_third) or outro_on
     if need_ass:
         ass = work / f"short_{cand['id']}.ass"
         write_ass(
@@ -489,6 +539,8 @@ def render_short(
             total_dur=final_dur,
             hook_dur=hook_dur,
             callout=callout,
+            lower_third=lower_third,
+            outro=outro_on,
         )
         ass_name = ass.name
 
@@ -579,8 +631,15 @@ def render_short(
     cur_v = "vlay"
 
     look_f = COLOR_LOOKS.get(color_look, "")
+    extra_vf = []
     if look_f:
-        fc_parts.append(f"[{cur_v}]{look_f}[vcol]")
+        extra_vf.append(look_f)
+    if abs(bright_adj) >= 0.01:
+        extra_vf.append(f"eq=brightness={bright_adj:.2f}")
+    if sharpen:
+        extra_vf.append("unsharp=5:5:0.7:3:3:0.3")
+    if extra_vf:
+        fc_parts.append(f"[{cur_v}]{','.join(extra_vf)}[vcol]")
         cur_v = "vcol"
 
     if peak_zoom and final_dur >= 4.0:
@@ -610,8 +669,9 @@ def render_short(
         post_v = f"fade=t=in:st=0:d=0.25,fade=t=out:st={max(0.0, final_dur - 0.35):.2f}:d=0.35"
     fc_parts.append(f"[{cur_v}]{post_v}[vout]")
 
-    # 6) 오디오 체인 (-14 LUFS → 선택적 BGM 오토 덕킹 → 타임라인 다중 효과음 → 페이드)
-    fc_parts.append(f"[{a_in}]aresample=48000,aformat=channel_layouts=stereo,{LOUDNORM}[amain]")
+    # 6) 오디오 체인 (선택적 잡음 제거 → -14 LUFS → 선택적 BGM 오토 덕킹 → 타임라인 다중 효과음 → 페이드)
+    denoise_f = "highpass=f=90,afftdn=nf=-22," if denoise else ""
+    fc_parts.append(f"[{a_in}]aresample=48000,aformat=channel_layouts=stereo,{denoise_f}{LOUDNORM}[amain]")
     cur_a = "amain"
     if bgm_idx is not None:
         fc_parts.append(f"[{cur_a}]asplit=2[am_out][am_sc]")

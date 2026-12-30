@@ -33,23 +33,26 @@ KICK_VOD = re.compile(r"https?://(?:www\.)?kick\.com/([\w-]+)/videos/([\da-f]{8}
 KICK_LIST = re.compile(r"https?://(?:www\.)?kick\.com/([\w-]+)(?:/videos)?/?(?:[?#].*)?$", re.I)
 SOOP_VOD = re.compile(r"https?://vod\.sooplive\.(?:com|co\.kr)/(?:player|PLAYER/STATION)/(\d+)", re.I)
 SOOP_LIST = re.compile(r"https?://(?:www\.|ch\.|play\.)?sooplive\.(?:com|co\.kr)/(?:station/)?([\w-]+)(?:/vod)?/?(?:[?#].*)?$", re.I)
+YOUTUBE_VOD = re.compile(r"https?://(?:www\.|m\.)?(?:youtube\.com/(?:watch\?[^\s]*v=|shorts/|live/)|youtu\.be/)([\w-]{6,})", re.I)
 
 
 def classify(text: str) -> tuple[str, str]:
-    """(종류, 다듬은 주소). 종류: kick_vod / soop_vod / kick_list / soop_list"""
+    """(종류, 다듬은 주소). 종류: kick_vod / soop_vod / youtube_vod / kick_list / soop_list"""
     u = (text or "").strip()
     if m := KICK_VOD.match(u):
         return "kick_vod", f"https://kick.com/{m.group(1)}/videos/{m.group(2).lower()}"
     if m := SOOP_VOD.match(u):
         return "soop_vod", f"https://vod.sooplive.com/player/{m.group(1)}"
+    if m := YOUTUBE_VOD.match(u):
+        return "youtube_vod", f"https://www.youtube.com/watch?v={m.group(1)}"
     if m := KICK_LIST.match(u):
         return "kick_list", f"https://kick.com/{m.group(1)}/videos"
     if m := SOOP_LIST.match(u):
         if m.group(1).lower() in ("player", "station"):
             raise UnicutError("숲 주소를 알아보지 못했습니다.", "다시보기 주소(vod.sooplive.com/player/번호) 또는 방송국 주소를 넣어주세요.")
         return "soop_list", f"https://www.sooplive.com/station/{m.group(1)}/vod"
-    raise UnicutError("킥·숲 다시보기 주소가 아닙니다.",
-                      "예) https://kick.com/채널/videos/번호  ·  https://vod.sooplive.com/player/번호")
+    raise UnicutError("킥·숲·유튜브 주소가 아닙니다.",
+                      "예) https://kick.com/채널/videos/번호  ·  https://vod.sooplive.com/player/번호  ·  https://youtu.be/영상ID")
 
 
 def channel_url(platform: str, channel: str) -> str:

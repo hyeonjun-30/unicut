@@ -218,13 +218,14 @@ httpd.shutdown()
 from unicut import fetcher  # noqa: E402
 for u, want in [("https://kick.com/Unikun52/videos/6BAC253B-0a1f-404d-a5af-43ac879d28e6", "kick_vod"),
                 ("https://kick.com/Unikun52", "kick_list"), ("https://vod.sooplive.com/player/123456", "soop_vod"),
-                ("https://www.sooplive.com/station/parang1995", "soop_list"), ("https://play.sooplive.com/parang1995", "soop_list")]:
+                ("https://www.sooplive.com/station/parang1995", "soop_list"), ("https://play.sooplive.com/parang1995", "soop_list"),
+                ("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "youtube_vod"), ("https://youtu.be/dQw4w9WgXcQ", "youtube_vod")]:
     check(f"주소 알아보기: {u.split('//')[1][:28]}… → {want}", fetcher.classify(u)[0] == want, fetcher.classify(u))
 try:
-    fetcher.classify("https://youtube.com/watch?v=x")
-    check("킥·숲이 아닌 주소는 거절", False)
+    fetcher.classify("https://example.com/watch?v=x")
+    check("미지원 사이트 주소는 거절", False)
 except Exception as e:
-    check("킥·숲이 아닌 주소는 거절", "킥·숲" in str(e), e)
+    check("미지원 사이트 주소는 거절", "킥·숲·유튜브" in str(e), e)
 
 # ---------- 0.3: 폴더 감시 ----------
 from unicut import watcher  # noqa: E402
@@ -605,6 +606,33 @@ class FakeU2NetSession:
 a_pgm, o_pgm = TMP / "test_a.pgm", TMP / "test_o.pgm"
 ok_cut = thumbnail.extract_cutout_masks(np.zeros((320, 320, 3), dtype=np.uint8), a_pgm, o_pgm, session=FakeU2NetSession())
 check("U2-Netp 인물 누끼 + 흰 테두리 스티커 마스크 생성", ok_cut and a_pgm.is_file() and o_pgm.is_file())
+
+# ---------- 11단계(v1.0.0): 말로 편집(FFmpeg Skill) · NG/필러 삭제(Ghost Editor) · 모션 그래픽(배너/아웃트로) ----------
+from unicut import nl_edit  # noqa: E402
+
+ch, nnotes = nl_edit.parse_edit_command(
+    "앞 2초 잘라, 1.2배속, 잡음 제거, 밝게, NG 삭제, 배너 '호치민 1군', 구독 아웃트로",
+    {"start": 10.0, "end": 40.0, "edit_ops": {}},
+)
+ops_p = ch.get("edit_ops") or {}
+check("말로 편집 파싱: 앞2초컷·1.2x·잡음제거·밝기·NG삭제·모션배너·아웃트로",
+      ch.get("start") == 12.0 and ops_p.get("speed") == 1.2 and ops_p.get("denoise") is True
+      and ops_p.get("ng_cut") is True and ops_p.get("lower_third") == "호치민 1군" and ops_p.get("outro") is True,
+      (ch, nnotes))
+
+ng = render.detect_ng_cuts([
+    {"start": 1.0, "end": 1.6, "text": "어..."},
+    {"start": 2.0, "end": 3.5, "text": "오늘 베트남 야시장에"},
+    {"start": 3.8, "end": 6.5, "text": "오늘 베트남 야시장에 진짜 대박 사건이 터졌어"},
+])
+check("Ghost Editor 식 NG·필러 자동 감지 (단독 필러 + 말더듬 재시작 2건)", len(ng) == 2, ng)
+
+motion_ass = TMP / "test_motion.ass"
+render.write_ass(motion_ass, rich_demo, vertical=True, style="variety", title="테스트", total_dur=15.0,
+                 lower_third="호치민 1군", outro=True)
+mtxt = motion_ass.read_text(encoding="utf-8")
+check("경량 모션 그래픽 ASS: 슬라이드 배너(LowerThird) + 구독 아웃트로(Outro)",
+      "LowerThird" in mtxt and "LIVE | 호치민 1군" in mtxt and "Outro" in mtxt and "구독" in mtxt)
 
 print(f"\n실패 {len(fails)}건", fails)
 sys.exit(1 if fails else 0)
