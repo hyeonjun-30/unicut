@@ -390,9 +390,9 @@ def render_thumbnail(
     badge: str = "",
     font_id: str = "blackhansans",
     t_override: float | None = None,
-    use_cutout: bool = True,
+    use_cutout: bool = False,
 ) -> Path:
-    """YuNet 베스트 얼굴 프레임 + 얼굴 검증 스마트 누끼 + 시네마 그라데이션 + 고클릭 2줄 카피 썸네일 생성."""
+    """YuNet 베스트 얼굴 프레임 + 시네마 색보정·비네팅·그라데이션 + 고클릭 2줄 카피 썸네일 생성."""
     work.mkdir(parents=True, exist_ok=True)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -410,14 +410,27 @@ def render_thumbnail(
     _write_thumb_ass(ass_path, line1, line2, badge, vertical, font_name)
 
     tw, th = (1080, 1920) if vertical else (1280, 720)
-    base_vf = (
-        render.vertical_filter(src_w, src_h, crop_x)
-        if vertical else
-        "scale=1280:720:force_original_aspect_ratio=increase:flags=lanczos,crop=1280:720,setsar=1"
-    )
-    grad = _smooth_bottom_gradient(0.58 if vertical else 0.52, steps=16, max_alpha=0.72)
-    # 유튜브 고클릭 네온 옐로우/레드 테두리 프레임 액자 + 시네마 비네팅
-    frame_fx = f"vignette=PI/4.2,{grad},drawbox=x=0:y=0:w=iw:h=ih:color=0xFFE000@0.92:t=10"
+    if vertical:
+        # 가로 원본을 무리하게 3배 확대해 얼굴만 부담스럽게 잘리지 않도록, 1.35배 자연 확대 + 부드러운 상하 블러 배경 합성
+        if src_w > src_h:
+            cx = max(0.0, min(1.0, crop_x))
+            base_vf = (
+                f"split=2[tbg0][tfg0];"
+                f"[tbg0]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=26:2,eq=brightness=-0.18:saturation=1.2[tbg];"
+                f"[tfg0]crop=w='trunc(ih*3/4/2)*2':h=ih:x='(iw-ow)*{cx:.3f}':y=0,scale=1080:1440:flags=lanczos,setsar=1[tfg];"
+                f"[tbg][tfg]overlay=0:220,setsar=1"
+            )
+            use_complex_base = True
+        else:
+            base_vf = render.vertical_filter(src_w, src_h, crop_x)
+            use_complex_base = False
+    else:
+        base_vf = "scale=1280:720:force_original_aspect_ratio=increase:flags=lanczos,crop=1280:720,setsar=1"
+        use_complex_base = False
+
+    grad = _smooth_bottom_gradient(0.60 if vertical else 0.54, steps=18, max_alpha=0.76)
+    # 촌스러운 노란 사각 액자 제거 → 깔끔한 시네마 비네팅 + 수평선 없는 18단 부드러운 하단 그라데이션
+    frame_fx = f"vignette=PI/4.5,{grad}"
 
     # 얼굴 검증된 U2-Netp 인물 누끼 + 굵은 흰색 스티커 테두리 시도
     cutout_ok = False
@@ -468,11 +481,28 @@ def render_thumbnail(
         )
         return out_path
 
-    # 풀프레임 고클릭 모드 (얼굴이 선명하게 살아있고 배경 대비/채도/선명도 극대화 + 비네팅 + 그라데이션 + 프레임 보더)
+    # 풀프레임 고클릭 시네마 모드 (얼굴이 자연스럽고 선명하게 살아있으며, 촌스러운 누끼/액자 없이 깔끔한 유튜브 스타일)
+    if use_complex_base:
+        fc = (
+            f"[0:v]{base_vf}[vbase];"
+            f"[vbase]eq=contrast=1.14:saturation=1.24:brightness=0.03,unsharp=5:5:0.8:3:3:0.4,"
+            f"{frame_fx},ass={ass_path.name}{fonts_dir_opt}[vout]"
+        )
+        subprocess.run(
+            [
+                ffmpeg_path(), "-hide_banner", "-loglevel", "error", "-y",
+                "-ss", f"{max(0.0, t):.2f}", "-i", src_abs,
+                "-filter_complex", fc, "-map", "[vout]",
+                "-frames:v", "1", "-q:v", "2", str(out_path.resolve()),
+            ],
+            cwd=str(work), check=True, timeout=20, creationflags=NO_WINDOW,
+        )
+        return out_path
+
     vf = (
         f"{base_vf},"
-        "eq=contrast=1.18:saturation=1.34:brightness=0.04,"
-        "unsharp=5:5:1.0:3:3:0.5,"
+        "eq=contrast=1.14:saturation=1.24:brightness=0.03,"
+        "unsharp=5:5:0.8:3:3:0.4,"
         f"{frame_fx},"
         f"ass={ass_path.name}{fonts_dir_opt}"
     )
