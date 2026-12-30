@@ -1,0 +1,66 @@
+name: 보안 점검 (Gitleaks · Semgrep · Trivy)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # 매주 월요일 오전 9시(KST) 정기 점검
+    - cron: '0 0 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gitleaks:
+    name: 비밀값 유출 점검 (Gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - name: 저장소 체크아웃
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Gitleaks 스캔 (라이선스 제약 없는 오픈소스 컨테이너)
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/repo" \
+            ghcr.io/gitleaks/gitleaks:latest \
+            detect --source="/repo" --redact --verbose --no-banner
+
+  semgrep:
+    name: 코드 보안 점검 (Semgrep)
+    runs-on: ubuntu-latest
+    container:
+      image: semgrep/semgrep:latest
+    steps:
+      - name: 저장소 체크아웃
+        uses: actions/checkout@v4
+
+      - name: Semgrep 정적 분석
+        # 초기 도입 시 기존 코드의 경고로 빌드가 과도하게 막히지 않도록 리포트 모드로 실행합니다.
+        # 안정화 후 --error 옵션을 추가하면 취약점 발견 시 CI를 실패 처리할 수 있습니다.
+        run: semgrep scan --config p/default --metrics=off .
+
+  trivy:
+    name: 의존성·설정 취약점 점검 (Trivy)
+    runs-on: ubuntu-latest
+    steps:
+      - name: 저장소 체크아웃
+        uses: actions/checkout@v4
+
+      - name: Trivy 파일시스템 스캔 (HIGH, CRITICAL)
+        uses: aquasecurity/trivy-action@0.30.0
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          format: 'table'
+          severity: 'HIGH,CRITICAL'
+          ignore-unfixed: true
+          # 초기 도입 시 기존 의존성 이슈 확인 후 exit-code를 '1'로 전환하세요.
+          exit-code: '0'
