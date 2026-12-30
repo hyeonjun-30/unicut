@@ -2,7 +2,7 @@
 
 세로 쇼츠 (1080x1920)
   - 레이아웃 3종 (가로 원본일 때):
-      · blur  : 흐린 배경 + 가로 원본 풀화면 (코이티비·깜비 야방/브이로그 정석 — 현장·풍경 안 잘림)
+      · blur  : 흐린 배경 + 가로 원본 풀화면 (야방·브이로그 쇼츠 정석 — 현장·풍경 안 잘림)
       · crop  : 꽉 찬 9:16 세로 (YuNet 얼굴 자동 추적 crop_x)
       · split : 위쪽 40% 얼굴 줌 + 아래쪽 60% 풀화면 2분할
   - 원본이 이미 세로(휴대폰 방송)면 자르지 않고 1080x1920 에 맞춥니다
@@ -91,7 +91,7 @@ def _format_words_line(words: list[dict], active_idx: int, style: str, first_sli
         hi_color = "&H0070C2FF&"      # 따뜻한 오렌지
         pw_color = "&H0070C2FF&"
         hi_scale = r"\fscx104\fscy104"
-    else:  # variety (코이티비·예능)
+    else:  # variety (예능형)
         hi_color = "&H0000EAFF&"      # 선명한 예능 노랑
         pw_color = "&H004878FF&"      # 리액션·숫자 주황빨강
         hi_scale = r"\fscx110\fscy110"
@@ -117,7 +117,7 @@ def _format_words_line(words: list[dict], active_idx: int, style: str, first_sli
 
 
 def _callout_for(cand: dict) -> str:
-    """피크 순간에 띄울 코이티비·예능형 괄호 추임새 자막 (이모지 미사용)."""
+    """피크 순간에 띄울 예능형 괄호 추임새 자막 (이모지 미사용)."""
     r = cand.get("reasons") or {}
     if r.get("laugh", 0) >= 0.35:
         return "[웃음 폭발]"
@@ -233,7 +233,7 @@ def vertical_layout_graph(in_label: str, out_label: str, src_w: int, src_h: int,
             f"[bbg][bfg]overlay=(W-w)/2:(H-h)/2[bot];"
             f"[top][bot]vstack=inputs=2,setsar=1[{out_label}]"
         )
-    # 기본 blur: 야방·코이티비·깜비 브이로그 정석 (어두운 흐린 배경 + 선명한 가로 풀화면 중앙 배치)
+    # 기본 blur: 야방·브이로그 쇼츠 정석 (어두운 흐린 배경 + 선명한 가로 풀화면 중앙 배치)
     return (
         f"[{in_label}]split=2[bg0][fg0];"
         f"[bg0]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=28:2,eq=brightness=-0.12,setsar=1[bg];"

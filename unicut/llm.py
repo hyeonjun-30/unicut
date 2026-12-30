@@ -44,7 +44,7 @@ def detect_ollama(timeout: float = 1.5) -> dict:
 
 
 def _fallback_titles(cand: dict, lines: list[dict]) -> list[str]:
-    """Ollama 가 없을 때도 바로 쓸 수 있는 코이티비·유튜브 쇼츠 스타일 제목 3개."""
+    """Ollama 가 없을 때도 바로 쓸 수 있는 유튜브 예능·브이로그 쇼츠 스타일 제목 3개."""
     base = captions.auto_title(cand, lines, max_len=20)
     reasons = cand.get("reasons") or {}
     out = [base]
@@ -99,7 +99,7 @@ def suggest_titles_and_story(
         transcript = (cand.get("text") or "").strip() or "(대사 없음)"
 
     prompt = (
-        "너는 한국 유튜브 쇼츠(코이티비·브이로그·예능 스타일) 전문 편집자다.\n"
+        "너는 한국 유튜브 쇼츠(예능·브이로그·야방 스타일) 전문 편집자다.\n"
         f"현재 후보 구간: {cand['start']:.1f}초 ~ {cand['end']:.1f}초 (봉우리 {cand['peak']:.1f}초)\n"
         "아래 자막을 보고 반드시 JSON 으로만 답해라.\n"
         "- titles: 클릭하고 싶은 20자 이내 한국어 쇼츠 제목 3개 배열 (이모지 금지)\n"

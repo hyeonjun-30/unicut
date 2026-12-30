@@ -866,9 +866,9 @@
           '<label class="check small muted"><input type="checkbox" id="x-sub" checked> 자막 넣기</label></div>' +
         '<div class="grid2">' +
           '<div class="field"><label>쇼츠 자막 스타일</label><select class="input" id="x-style">' +
-            '<option value="variety" selected>예능 · 코이티비 (단어 팝업 강조 · 추천)</option>' +
+            '<option value="variety" selected>예능 · 실시간 강조 (단어 팝업 · 추천)</option>' +
             '<option value="pop">도파민 팝 · 호르모지 (큰 탄성 강조)</option>' +
-            '<option value="vlog">감성 브이로그 · 깜비 (어두운 박스)</option>' +
+            '<option value="vlog">감성 브이로그 (어두운 박스)</option>' +
             '<option value="clean">심플 (기본 흰 자막)</option></select></div>' +
           '<div class="field"><label>가로 영상 배치</label><select class="input" id="x-layout">' +
             '<option value="blur" selected>흐린 배경 + 풀화면 (브이로그 · 야방 추천)</option>' +

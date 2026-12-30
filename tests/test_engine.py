@@ -371,7 +371,7 @@ if xml_outs:
     xroot = ET.parse(xml_outs[0]["path"]).getroot()
     check("XMEML v5 유효성 및 clipitem 포함", xroot.tag == "xmeml" and len(xroot.findall(".//clipitem")) >= 2, xroot.tag)
 
-# ---------- 4단계(v0.5.0): 코이티비·깜비·야방 숏폼 연출 (4종 ASS · 3종 레이아웃 · 제목 띠 · 1.5초 훅 · 점프컷) ----------
+# ---------- 4단계(v0.5.0): 예능·야방 브이로그 숏폼 연출 (4종 ASS · 3종 레이아웃 · 제목 띠 · 1.5초 훅 · 점프컷) ----------
 from unicut import render  # noqa: E402
 
 c_sample = db.candidates(pid, "short")[0]
