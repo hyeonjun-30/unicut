@@ -110,6 +110,7 @@ unicut/
 ```
 
 ### 문서 / Docs
+- 참고자료 (예상 이미지 · 작동 흐름도): [`docs/PREVIEW_AND_FLOW.md`](./docs/PREVIEW_AND_FLOW.md)
 - 모의 테스트 · 예상 만족률 · 수익성 리포트: [`docs/REPORT.md`](./docs/REPORT.md)
 - 사용 설명서: [`읽어주세요.txt`](./읽어주세요.txt)
 - 배포 및 자동 업데이트 가이드: [`DESKTOP_RELEASE_GUIDE.md`](./DESKTOP_RELEASE_GUIDE.md)
