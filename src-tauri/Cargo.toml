@@ -1,6 +1,6 @@
 [package]
 name = "unicut"
-version = "1.1.0"
+version = "1.1.1"
 description = "unicut — 방송 다시보기에서 쇼츠·하이라이트 뽑기"
 authors = ["UNI COMPANY"]
 edition = "2021"
