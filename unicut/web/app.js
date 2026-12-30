@@ -509,7 +509,7 @@
           '<button class="btn sm ghost" data-act="s-">시작 −1초</button><button class="btn sm ghost" data-act="s+">+1초</button>' +
           '<button class="btn sm ghost" data-act="e-">끝 −1초</button><button class="btn sm ghost" data-act="e+">+1초</button>' +
           (c.kind === "short" && !vertical() ? '<span class="sep"></span><label class="small muted">자를 위치 <input type="range" min="0" max="1" step="0.01" value="' + c.crop_x + '" data-act="crop"></label>' : "") +
-          (c.kind === "short" ? '<div class="pathrow mt-s" style="width:100%"><input class="input" data-act="title" value="' + esc(c.title || "") + '" placeholder="상단 제목 띠 (비우면 자동 추천)"><button class="btn sm" type="button" data-act="aititle">AI 제목 추천</button></div><div class="inline mt-s" id="ait-' + c.id + '"></div>' : "") +
+          (c.kind === "short" ? '<div class="pathrow mt-s" style="width:100%"><input class="input" data-act="title" value="' + esc(c.title || "") + '" placeholder="상단 제목 띠 · 썸네일 문구 (비우면 자동 추천)"><button class="btn sm" type="button" data-act="aititle">AI 제목 추천</button><button class="btn sm" type="button" data-act="thumb">썸네일 만들기</button></div><div class="inline mt-s" id="ait-' + c.id + '"></div><div class="mt-s" id="thb-' + c.id + '"></div>' : '<div class="inline mt-s" style="width:100%"><button class="btn sm" type="button" data-act="thumb">가로 썸네일 만들기</button></div><div class="mt-s" id="thb-' + c.id + '"></div>') +
           '<div class="inline mt-s" style="width:100%;flex-wrap:wrap">' +
             '<label class="small muted">배속 <select class="input" style="width:auto;display:inline-block" data-act="speed">' +
               '<option value="1"' + (spd === 1 ? " selected" : "") + '>1.0x</option>' +
@@ -598,6 +598,22 @@
     if (act === "pick") { setPicked(c, el.checked); drawCands(); drawTimeline(); return; }
     if (act === "crop") { c.crop_x = Number(el.value); layout(); saveCand(c, { crop_x: c.crop_x }); return; }
     if (act === "title") { c.title = el.value.slice(0, 40); saveCand(c, { title: c.title }); return; }
+    if (act === "thumb") {
+      busy(el, async function () {
+        var fontId = $("#x-font") ? $("#x-font").value : "blackhansans";
+        var r = await api("POST", "/api/candidates/" + c.id + "/thumbnail", {
+          title: c.title || "", vertical: c.kind === "short", font_id: fontId
+        });
+        var box = $("#thb-" + c.id);
+        if (box && r.url) {
+          box.innerHTML = '<div class="inline" style="align-items:flex-start;gap:10px">' +
+            '<img src="' + esc(r.url) + '" style="max-height:220px;border-radius:8px;border:1px solid #333">' +
+            '<div class="small dim">썸네일 생성 완료!<br>위 제목을 바꾸고 다시 누르면 바로 바뀝니다.<br><a href="' + esc(r.url) + '" target="_blank" class="link">크게 보기 / 저장</a></div></div>';
+        }
+        toast("썸네일을 만들었습니다.");
+      });
+      return;
+    }
     if (act === "speed") {
       c.edit_ops = Object.assign({ cuts: [], speed: 1, sfx: [] }, c.edit_ops || {}, { speed: Number(el.value) || 1 });
       saveCand(c, { edit_ops: c.edit_ops });
@@ -934,6 +950,10 @@
           return '<option value="' + k + '"' + (k === mode ? " selected" : "") + ">" + SPEECH[k] + "</option>";
         }).join("") + "</select></div>" +
       '<div class="field"><label>방송 언어</label>' + langSelect("k-lang") + "</div></div>" +
+      '<div class="field"><label>재미 타겟 장르 <span class="dim">(AI 재미 심사위원 기준)</span></label><select class="input" id="k-genre">' +
+        '<option value="nightlife" selected>야방 · 유흥 · 텐션 (여자·술·헌팅·충격 썰 우선)</option>' +
+        '<option value="vlog">여행 · 일상 · 브이로그 (맛집·야시장·귀여운 반전 우선)</option>' +
+        '<option value="talk">토크 · 썰 · 게임 (레전드·역전·리액션 우선)</option></select></div>' +
       '<button class="btn" id="k-go">이 설정으로 다시 고르기</button> <span class="small dim">고친 구간·자막·체크는 새 후보로 바뀝니다</span>' +
       "</div></div>";
   }
@@ -946,7 +966,9 @@
         await api("PATCH", "/api/projects/" + P.project.id, {
           chat_path: $("#k-chat").value, donation_path: $("#k-don").value, started_at: $("#k-start").value, keywords: $("#k-kw").value
         });
-        await api("POST", "/api/projects/" + P.project.id + "/analyze", { speech_mode: $("#k-speech").value, lang_mode: $("#k-lang").value });
+        await api("POST", "/api/projects/" + P.project.id + "/analyze", {
+          speech_mode: $("#k-speech").value, lang_mode: $("#k-lang").value, genre: $("#k-genre") ? $("#k-genre").value : "nightlife"
+        });
         toast("다시 고르는 중입니다.");
         await loadProject(P.project.id, false);
       });
@@ -994,7 +1016,7 @@
   function fillAssetSelects() {
     var fs = $("#x-font");
     if (fs && ASSETS.fonts.length) {
-      var curF = fs.value || "system";
+      var curF = fs.value || "blackhansans";
       fs.innerHTML = ASSETS.fonts.map(function (f) {
         return '<option value="' + esc(f.id) + '">' + esc(f.name) + (f.installed ? "" : " (자동 받기)") + "</option>";
       }).join("");
@@ -1040,8 +1062,8 @@
         "</div>" +
         '<div class="grid2">' +
           '<div class="field"><label>가로 영상 배치</label><select class="input" id="x-layout">' +
-            '<option value="blur" selected>흐린 배경 + 풀화면 (브이로그 · 야방 추천)</option>' +
-            '<option value="crop">꽉 찬 세로 (얼굴 자동 추적)</option>' +
+            '<option value="crop" selected>꽉 찬 세로 (얼굴 자동 추적 · 도파민 추천)</option>' +
+            '<option value="blur">흐린 배경 + 풀화면 (풍경·야방 유지)</option>' +
             '<option value="split">위 얼굴 줌 + 아래 전체 (2분할)</option></select></div>' +
           '<div class="field"><label>현지 감성 색보정</label><select class="input" id="x-color">' +
             '<option value="warm" selected>베트남 웜톤 (여행·일상 추천)</option>' +
@@ -1052,16 +1074,17 @@
           '<div class="field"><label>무료 내장 BGM <span class="dim">(CC0 · 오토 덕킹)</span></label>' +
             '<div class="pathrow"><select class="input" id="x-bgmid"><option value="">사용 안 함</option></select>' +
             '<button class="btn sm ghost" type="button" id="x-bgm-play">▶</button></div></div>' +
-          '<div class="field"><label>내 PC BGM 파일 <span class="dim">(선택 · 내장보다 우선)</span></label>' +
-            '<div class="pathrow"><input class="input" id="x-bgm" placeholder="mp3 · wav (비워도 됨)"><button class="btn" type="button" data-pick="x-bgm" data-kind="audio">찾아보기</button></div></div>' +
+          '<div class="field"><label>내 PC BGM 파일/폴더 <span class="dim">(폴더 지정 시 자동 랜덤 매칭)</span></label>' +
+            '<div class="pathrow"><input class="input" id="x-bgm" placeholder="mp3 파일 또는 BGM 폴더 경로"><button class="btn" type="button" data-pick="x-bgm" data-kind="audio">찾아보기</button></div></div>' +
         "</div>" +
         '<div class="inline" style="flex-wrap:wrap">' +
           '<label class="check small"><input type="checkbox" id="x-title" checked> 상단 제목 띠</label>' +
-          '<label class="check small"><input type="checkbox" id="x-callout" checked> 괄호 추임새</label>' +
-          '<label class="check small"><input type="checkbox" id="x-zoom"> 피크 팝 줌인</label>' +
-          '<label class="check small"><input type="checkbox" id="x-sfx"> 팝 효과음</label>' +
+          '<label class="check small"><input type="checkbox" id="x-callout" checked> 편집자 드립 자막</label>' +
+          '<label class="check small"><input type="checkbox" id="x-zoom" checked> 피크·컷 줌인</label>' +
+          '<label class="check small"><input type="checkbox" id="x-sfx" checked> 팝·전환 효과음</label>' +
           '<label class="check small"><input type="checkbox" id="x-hook"> 맨 앞 1.5초 훅</label>' +
-          '<label class="check small"><input type="checkbox" id="x-jump" checked> 무음 점프컷</label>' +
+          '<label class="check small"><input type="checkbox" id="x-jump" checked> 자동 공백 컷</label>' +
+          '<label class="check small"><input type="checkbox" id="x-thumbs" checked> 썸네일 자동 생성</label>' +
         "</div>" +
         '<div class="row mt-s"><label class="check"><input type="checkbox" id="x-hl" checked> 가로 하이라이트 모음 <span class="dim" id="x-hc"></span></label>' +
           '<label class="check small muted"><input type="checkbox" id="x-hsub"> 자막 넣기</label></div>' +
@@ -1138,7 +1161,7 @@
         await api("POST", "/api/projects/" + P.project.id + "/render", Object.assign({
           shorts: $("#x-shorts").checked, highlight: $("#x-hl").checked,
           subtitles_short: $("#x-sub").checked, subtitles_highlight: $("#x-hsub").checked,
-          short_bgm: $("#x-bgm").value
+          short_bgm: $("#x-bgm").value, thumbnails: $("#x-thumbs") ? $("#x-thumbs").checked : true
         }, currentExportOptions()));
         toast("대기열에 넣었습니다.");
         await loadProject(P.project.id, false);

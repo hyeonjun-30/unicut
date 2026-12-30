@@ -20,7 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import analyze, audio_ai, captions, clip_ai, db, export_xml, fetcher, hardware, importers, learner, llm, render, transcribe, vision_ai
+from . import analyze, audio_ai, captions, clip_ai, db, export_xml, fetcher, hardware, importers, learner, llm, render, thumbnail, transcribe, vision_ai
 from .aspects import Cancelled, UnicutError, file_must_exist, log, stage
 from .media import browser_can_play, probe, run_ffmpeg
 from .paths import DOWNLOAD_DIR, OUTPUT_DIR, WORK_DIR
@@ -402,10 +402,11 @@ def s_score(ctx: Ctx):
         for it in items:
             it["crop_x"] = 0.5
 
-    # 3) AI '재미 심사위원' — 대사 밀도·환각·단순 후원/전파 멘트 탈락 & 티키타카·에피소드 우대 (+ 로컬 Ollama LLM 연동)
+    # 3) AI '재미 심사위원' — 대사 밀도·환각·단순 후원/전파 멘트 탈락 & 타겟 장르(야방·유흥/여행/토크) 에피소드 우대
     fun_llm_used = False
+    genre = str(ctx.payload.get("genre") or prefs.get("genre") or "nightlife")
     if items and segs:
-        fun_llm_used = llm.judge_candidates(items, segs, corr)
+        fun_llm_used = llm.judge_candidates(items, segs, corr, genre=genre)
 
     # AI 정밀 채점 후 종류별 상위 count 개 확정 (CLIP 임베딩이 있으면 시각 MMR 다양성 적용)
     reordered = []
@@ -545,17 +546,18 @@ def run_render(ctx: Ctx):
 
     vad_spans = read_json(ctx.path("vad_spans.json"), [])
     short_style = str(ctx.payload.get("short_style") or "variety")
-    short_layout = str(ctx.payload.get("short_layout") or "blur")
+    short_layout = str(ctx.payload.get("short_layout") or "crop")
     short_title_bar = bool(ctx.payload.get("short_title_bar", True))
     short_hook = bool(ctx.payload.get("short_hook", False))
     short_jumpcut = bool(ctx.payload.get("short_jumpcut", True))
     short_color = str(ctx.payload.get("short_color") or "warm")
-    short_zoom = bool(ctx.payload.get("short_zoom", False))
+    short_zoom = bool(ctx.payload.get("short_zoom", True))
     short_callout = bool(ctx.payload.get("short_callout", True))
-    short_sfx = bool(ctx.payload.get("short_sfx", False))
+    short_sfx = bool(ctx.payload.get("short_sfx", True))
     short_bgm = str(ctx.payload.get("short_bgm") or "").strip()
-    short_font = str(ctx.payload.get("short_font") or "system").strip()
+    short_font = str(ctx.payload.get("short_font") or "blackhansans").strip()
     short_bgm_id = str(ctx.payload.get("short_bgm_id") or "").strip()
+    make_thumbs = bool(ctx.payload.get("thumbnails", True))
 
     for i, c in enumerate(shorts, 1):
         name = out_dir / f"쇼츠_{i:02d}_{render.clock(c['start'])}.mp4"
@@ -571,6 +573,20 @@ def run_render(ctx: Ctx):
                 color_look=short_color, peak_zoom=short_zoom, callout_on=short_callout,
                 use_sfx=short_sfx, bgm_path=short_bgm, font_id=short_font, bgm_id=short_bgm_id,
             )
+            if make_thumbs:
+                try:
+                    th_path = name.with_name(name.stem + "_썸네일.jpg")
+                    th_title = captions.auto_title(c, lines, max_len=20)
+                    thumbnail.render_thumbnail(
+                        src, th_path, ctx_.work, th_title,
+                        float(c["start"]), float(c["peak"]), float(c["end"]),
+                        src_w=int(p["width"] or 1920), src_h=int(p["height"] or 1080),
+                        crop_x=float(c.get("crop_x", 0.5)), vertical=True,
+                        badge=thumbnail.badge_for(c), font_id=short_font,
+                    )
+                    db.add_output(ctx_.pid, ctx_.job["id"], "thumb", str(th_path))
+                except Exception as e:
+                    log.info("쇼츠 썸네일 생성 건너뜀: %s", e)
             db.add_output(ctx_.pid, ctx_.job["id"], "short", str(name))
         step(ctx, f"short:{c['id']}", f"쇼츠 만들기 {i}/{len(shorts)}", one)
 
@@ -597,6 +613,20 @@ def run_render(ctx: Ctx):
             if all_rel:
                 captions.write_srt(final.with_suffix(".srt"), all_rel)
             db.add_output(ctx_.pid, ctx_.job["id"], "highlight", str(final))
+            if make_thumbs and hls:
+                try:
+                    top_hl = max(hls, key=lambda x: float(x.get("score") or 0))
+                    th_path = out_dir / "하이라이트_썸네일.jpg"
+                    th_title = captions.auto_title(top_hl, captions.lines_for(top_hl, segs, corr), max_len=22)
+                    thumbnail.render_thumbnail(
+                        src, th_path, ctx_.work, th_title,
+                        float(top_hl["start"]), float(top_hl["peak"]), float(top_hl["end"]),
+                        src_w=int(p["width"] or 1920), src_h=int(p["height"] or 1080),
+                        crop_x=0.5, vertical=False, badge=thumbnail.badge_for(top_hl), font_id=short_font,
+                    )
+                    db.add_output(ctx_.pid, ctx_.job["id"], "thumb", str(th_path))
+                except Exception as e:
+                    log.info("하이라이트 썸네일 생성 건너뜀: %s", e)
             for x in parts:  # 다 이어 붙였으면 조각은 지웁니다 (디스크 아끼기)
                 x.unlink(missing_ok=True)
         step(ctx, "concat", "하이라이트 이어 붙이기", cat)

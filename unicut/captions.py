@@ -96,10 +96,22 @@ def chunks(segments: list[dict], a: float, b: float, max_chars: int, max_gap: fl
 
 
 def _apply_corr_line(ln: dict, corr: list[dict]) -> dict:
-    ln["text"] = apply_corrections(ln["text"], corr)
+    old_text = ln["text"]
+    new_text = apply_corrections(old_text, corr)
+    ln["text"] = new_text
     if ln.get("words"):
-        for w in ln["words"]:
-            w["word"] = apply_corrections(w["word"], corr)
+        if new_text != old_text:
+            # 공백 포함 구문 교정("이 더운 나라의" → "이 더운 나라에")이 단어 목록에도 빠짐없이 반영되도록 동기화
+            orig_ws = ln["words"]
+            new_tokens = new_text.split()
+            if len(new_tokens) == len(orig_ws):
+                for w, tok in zip(orig_ws, new_tokens):
+                    w["word"] = tok
+            else:
+                ln["words"] = synthesize_words(float(ln["start"]), float(ln["end"]), new_text)
+        else:
+            for w in ln["words"]:
+                w["word"] = apply_corrections(w["word"], corr)
     return ln
 
 

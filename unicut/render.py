@@ -118,18 +118,25 @@ def _format_words_line(words: list[dict], active_idx: int, style: str, first_sli
     return prefix + " ".join(parts)
 
 
-def _callout_for(cand: dict) -> str:
-    """피크 순간에 띄울 예능형 괄호 추임새 자막 (이모지 미사용)."""
+def _callout_for(cand: dict, lines: list[dict] | None = None) -> str:
+    """피크 순간에 띄울 편집자 1인칭 드립 자막 (이모지 미사용)."""
+    txt = " ".join((ln.get("text") or "") for ln in (lines or [])) or (cand.get("text") or "")
     r = cand.get("reasons") or {}
-    if r.get("laugh", 0) >= 0.35:
-        return "[웃음 폭발]"
+    if any(k in txt for k in ("만원", "얼마", "비싸", "사기", "5,000", "2222")):
+        return "(이 가격 실화냐...)"
+    if any(k in txt for k in ("죽은", "살아", "반전", "충격", "결국")):
+        return "(분위기 급반전?!)"
+    if any(k in txt for k in ("이쁘", "예쁘", "미인", "헌팅", "번호", "클럽", "술", "출근", "설레")):
+        return "(텐션 급상승 ㄷㄷ)"
+    if r.get("laugh", 0) >= 0.35 or "ㅋㅋ" in txt:
+        return "(현장 초토화 ㅋㅋ)"
     if r.get("donation", 0) >= 0.4:
-        return "[후원 터짐]"
+        return "(후원 터졌다!)"
     if r.get("chat", 0) >= 0.4:
-        return "[채팅창 난리]"
-    if r.get("excite", 0) >= 0.35:
-        return "[현장 텐션 폭발]"
-    return "[하이라이트!]"
+        return "(채팅창 난리남)"
+    if "?" in txt or any(k in txt for k in ("뭐야", "진짜", "실화", "미쳤")):
+        return "(진짜라고?!)"
+    return "(여기서 터짐!)"
 
 
 def write_ass(
@@ -253,16 +260,30 @@ def compute_jump_keeps(
     vad_spans: list[dict] | None,
     a: float,
     b: float,
-    pad: float = 0.15,
-    min_gap: float = 0.55,
+    pad: float = 0.18,
+    min_gap: float = 0.65,
     max_segs: int = 18,
+    lines: list[dict] | None = None,
 ) -> list[tuple[float, float]]:
-    """구간 [a, b] 안에서 Silero VAD 발화 구간만 남겨 0.55초 이상 긴 정적을 압축합니다 (상대 시각)."""
+    """구간 [a, b] 안에서 실제 발화 구간만 남겨 긴 정적(멍 때림)을 자동 압축합니다 (상대 시각).
+
+    자막 대사(lines)가 충분하면 오토바이·길거리 소음에 속지 않도록 실제 대사 구간 기준으로
+    1.0초 이상 대사 없는 공백을 컷하고, 대사가 없을 때는 Silero VAD 기준으로 컷합니다.
+    """
     dur = max(0.1, b - a)
-    if not vad_spans or dur < 5.0:
+    if dur < 5.0:
+        return [(0.0, dur)]
+    src_spans = None
+    if lines and len(lines) >= 2:
+        src_spans = [{"start": float(ln["start"]), "end": float(ln["end"])} for ln in lines if float(ln["end"]) > float(ln["start"])]
+        pad = max(pad, 0.22)
+        min_gap = max(min_gap, 1.0)
+    elif vad_spans:
+        src_spans = vad_spans
+    if not src_spans:
         return [(0.0, dur)]
     raw: list[list[float]] = []
-    for sp in vad_spans:
+    for sp in src_spans:
         s, e = float(sp["start"]), float(sp["end"])
         if e <= a or s >= b:
             continue
@@ -284,7 +305,7 @@ def compute_jump_keeps(
         raw.pop(idx + 1)
     kept_dur = sum(x[1] - x[0] for x in raw)
     # 유지 비율이 너무 낮거나(오탐 방지) 줄어든 시간이 1초 미만이면 원본 그대로
-    if kept_dur < max(4.0, dur * 0.4) or (dur - kept_dur) < 1.0:
+    if kept_dur < max(4.0, dur * 0.30) or (dur - kept_dur) < 1.0:
         return [(0.0, dur)]
     return [(round(x[0], 2), round(x[1], 2)) for x in raw]
 
@@ -404,8 +425,8 @@ def render_short(
     speed = max(0.75, min(2.0, float(edit_ops.get("speed") or 1.0)))
     user_sfx = edit_ops.get("sfx") or []
 
-    # 1) 무음 자동 점프컷 + 사용자가 중간에 잘라낸 구간(cuts) 제외
-    keeps = compute_jump_keeps(vad_spans, a, b) if jumpcut else [(0.0, dur)]
+    # 1) 대사/무음 자동 점프컷 + 사용자가 중간에 잘라낸 구간(cuts) 제외
+    keeps = compute_jump_keeps(vad_spans, a, b, lines=lines) if jumpcut else [(0.0, dur)]
     keeps = subtract_cuts(keeps, user_cuts, a)
     trimmed = len(keeps) > 1 or (keeps[0][0] > 0.05 or keeps[0][1] < dur - 0.05)
     peak_out = _map_t(peak_rel, keeps) if trimmed else peak_rel
@@ -451,7 +472,7 @@ def render_short(
         cs = max(hook_dur + 0.3, peak_out - 0.5)
         ce = min(final_dur - 0.4, cs + 2.2)
         if ce - cs >= 0.8:
-            callout = (round(cs, 2), round(ce, 2), _callout_for(cand))
+            callout = (round(cs, 2), round(ce, 2), _callout_for(cand, lines))
 
     # 3) 자막 ASS 생성
     ass_name = ""
@@ -484,6 +505,18 @@ def render_short(
             inputs_args += ["-i", str(sfx_file.resolve())]
             sfx_tracks.append((next_idx, ms, 0.35))
             next_idx += 1
+            # 점프컷/중간자르기로 컷 전환이 생겼으면 최대 2군데에 부드러운 전환음(whoosh) 자동 추가
+            if len(segs) >= 2:
+                wf = sfx.ensure_sfx("whoosh")
+                acc_t = 0.0
+                added_w = 0
+                for seg_i, (ss, ee) in enumerate(segs[:-1]):
+                    acc_t += (ee - ss) / speed
+                    if 0.6 <= acc_t <= final_dur - 0.6 and added_w < 2:
+                        inputs_args += ["-i", str(wf.resolve())]
+                        sfx_tracks.append((next_idx, int(round(acc_t * 1000)), 0.22))
+                        next_idx += 1
+                        added_w += 1
         except Exception:
             pass
 
@@ -505,8 +538,15 @@ def render_short(
 
     bgm_idx = None
     resolved_bgm: Path | None = None
-    if bgm_path and Path(bgm_path).is_file():
-        resolved_bgm = Path(bgm_path)
+    if bgm_path:
+        bp = Path(bgm_path)
+        if bp.is_file():
+            resolved_bgm = bp
+        elif bp.is_dir():
+            # BGM 폴더 지정 시 폴더 내 mp3/wav/m4a/ogg 중 후보 ID 기준으로 자동 랜덤 매칭
+            tracks = sorted(f for f in bp.iterdir() if f.is_file() and f.suffix.lower() in (".mp3", ".wav", ".m4a", ".ogg", ".flac"))
+            if tracks:
+                resolved_bgm = tracks[int(cand.get("id") or 0) % len(tracks)]
     elif bgm_id:
         try:
             resolved_bgm = sfx.ensure_bgm(bgm_id)
@@ -546,11 +586,20 @@ def render_short(
     if peak_zoom and final_dur >= 4.0:
         zs = max(hook_dur + 0.2, peak_out - 0.7)
         ze = min(final_dur - 0.3, zs + 1.6)
+        zoom_conds = []
         if ze - zs >= 0.6:
+            zoom_conds.append(f"between(t,{zs:.2f},{ze:.2f})")
+        # 컷 전환이 여러 번 있으면 리듬감 있게 중간 컷 직후 1.2초 추가 줌 펀치
+        if len(segs) >= 2:
+            cut_t = (segs[0][1] - segs[0][0]) / speed
+            if 1.0 <= cut_t <= final_dur - 1.5 and abs(cut_t - zs) > 2.2:
+                zoom_conds.append(f"between(t,{cut_t:.2f},{min(final_dur - 0.3, cut_t + 1.2):.2f})")
+        if zoom_conds:
+            cond_expr = "+".join(zoom_conds)
             fc_parts.append(
                 f"[{cur_v}]split=2[vnorm][vz0];"
                 f"[vz0]scale=1232:2190:flags=lanczos,crop=1080:1920:(iw-1080)/2:(ih-1920)/2[vz];"
-                f"[vnorm][vz]overlay=0:0:enable='between(t,{zs:.2f},{ze:.2f})'[vzoomed]"
+                f"[vnorm][vz]overlay=0:0:enable='{cond_expr}'[vzoomed]"
             )
             cur_v = "vzoomed"
 

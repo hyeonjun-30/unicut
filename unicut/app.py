@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 
 import time
 
-from . import analyze, assets, captions, db, export_xml, fetcher, hardware, learner, llm, presets, sfx, watcher, worker
+from . import analyze, assets, captions, db, export_xml, fetcher, hardware, learner, llm, presets, sfx, thumbnail, watcher, worker
 from .aspects import UnicutError, log, safe_api
 from .paths import DOWNLOAD_DIR, OUTPUT_DIR, WEB_DIR, WORK_DIR
 
@@ -234,7 +234,10 @@ def edit(pid: int, body: dict):
 @safe_api
 def reanalyze(pid: int, body: dict | None = None):
     body = body or {}
-    jid = db.enqueue(pid, "analyze", {"force": bool(body.get("force")), "speech_mode": speech_mode_of(body), "lang_mode": lang_mode_of(body)})
+    genre = str(body.get("genre") or "nightlife")
+    if genre not in ("nightlife", "vlog", "talk"):
+        genre = "nightlife"
+    jid = db.enqueue(pid, "analyze", {"force": bool(body.get("force")), "speech_mode": speech_mode_of(body), "lang_mode": lang_mode_of(body), "genre": genre})
     return ok(job_id=jid)
 
 
@@ -243,24 +246,25 @@ def reanalyze(pid: int, body: dict | None = None):
 def export(pid: int, body: dict | None = None):
     body = body or {}
     bgm = clean_path(body.get("short_bgm"))
-    if bgm and not Path(bgm).is_file():
-        raise UnicutError("BGM 오디오 파일을 찾지 못했습니다.", "비워두거나 다시 골라주세요.")
+    if bgm and not (Path(bgm).is_file() or Path(bgm).is_dir()):
+        raise UnicutError("BGM 파일 또는 폴더를 찾지 못했습니다.", "비워두거나 다시 골라주세요.")
     jid = db.enqueue(pid, "render", {
         "shorts": bool(body.get("shorts", True)), "highlight": bool(body.get("highlight", True)),
         "subtitles_short": bool(body.get("subtitles_short", True)),
         "subtitles_highlight": bool(body.get("subtitles_highlight", False)),
         "short_style": str(body.get("short_style") or "variety"),
-        "short_layout": str(body.get("short_layout") or "blur"),
+        "short_layout": str(body.get("short_layout") or "crop"),
         "short_title_bar": bool(body.get("short_title_bar", True)),
         "short_hook": bool(body.get("short_hook", False)),
-        "short_jumpcut": bool(body.get("short_jumpcut", False)),
+        "short_jumpcut": bool(body.get("short_jumpcut", True)),
         "short_color": str(body.get("short_color") or "warm"),
-        "short_zoom": bool(body.get("short_zoom", False)),
+        "short_zoom": bool(body.get("short_zoom", True)),
         "short_callout": bool(body.get("short_callout", True)),
-        "short_sfx": bool(body.get("short_sfx", False)),
+        "short_sfx": bool(body.get("short_sfx", True)),
         "short_bgm": bgm or "",
-        "short_font": str(body.get("short_font") or "system"),
+        "short_font": str(body.get("short_font") or "blackhansans"),
         "short_bgm_id": str(body.get("short_bgm_id") or ""),
+        "thumbnails": bool(body.get("thumbnails", True)),
     })
     return ok(job_id=jid)
 
@@ -306,6 +310,48 @@ def edit_candidate(cid: int, body: dict):
     if "start" in body and "end" in body and float(body["end"]) - float(body["start"]) < 3:
         raise UnicutError("구간이 너무 짧습니다.", "3초 이상으로 잡아주세요.")
     return ok(candidate=db.update_candidate(cid, **body))
+
+
+@app.post("/api/candidates/{cid}/thumbnail")
+@safe_api
+def make_candidate_thumbnail(cid: int, body: dict | None = None):
+    """후보 1개의 유튜브/쇼츠 썸네일(.jpg)을 0.4초 만에 즉시 생성합니다."""
+    body = body or {}
+    c = db.get_candidate(cid)
+    if not c:
+        raise UnicutError("없는 후보입니다.")
+    p = db.get_project(c["project_id"])
+    if not p or not p.get("video_path") or not Path(p["video_path"]).is_file():
+        raise UnicutError("원본 영상 파일을 찾지 못했습니다.")
+    work = WORK_DIR / f"p{c['project_id']}"
+    tfile = work / "transcript.json"
+    segs = json.loads(tfile.read_text(encoding="utf-8")) if tfile.exists() else []
+    lns = captions.lines_for(c, segs, db.corrections())
+    title = str(body.get("title") or c.get("title") or captions.auto_title(c, lns, max_len=20)).strip()
+    badge = str(body.get("badge") if body.get("badge") is not None else thumbnail.badge_for(c)).strip()
+    vertical = bool(body.get("vertical", c["kind"] == "short"))
+    font_id = str(body.get("font_id") or "blackhansans")
+    t_ov = float(body["t"]) if body.get("t") is not None else None
+    out_jpg = work / f"thumb_c{cid}.jpg"
+    thumbnail.render_thumbnail(
+        p["video_path"], out_jpg, work, title,
+        float(c["start"]), float(c["peak"]), float(c["end"]),
+        src_w=int(p.get("width") or 1920), src_h=int(p.get("height") or 1080),
+        crop_x=float(c.get("crop_x", 0.5)), vertical=vertical,
+        badge=badge, font_id=font_id, t_override=t_ov,
+    )
+    return ok(url=f"/api/candidates/{cid}/thumbnail.jpg?v={int(time.time() * 1000)}", path=str(out_jpg))
+
+
+@app.get("/api/candidates/{cid}/thumbnail.jpg")
+def get_candidate_thumbnail(cid: int):
+    c = db.get_candidate(cid)
+    if not c:
+        return JSONResponse({"ok": False, "error": "없는 후보"}, status_code=404)
+    p = WORK_DIR / f"p{c['project_id']}" / f"thumb_c{cid}.jpg"
+    if not p.is_file():
+        return JSONResponse({"ok": False, "error": "아직 썸네일이 없습니다."}, status_code=404)
+    return FileResponse(p, media_type="image/jpeg")
 
 
 def transcript(pid: int) -> list[dict]:

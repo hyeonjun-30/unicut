@@ -13,8 +13,26 @@ SETTING_KEY = "style_presets"
 
 BUILTIN_PRESETS = [
     {
+        "id": "builtin_dopamine_shorts",
+        "name": "도파민 쇼츠 정석 (꽉 찬 세로 · 자동 공백컷 · 줌인 · 추천)",
+        "builtin": True,
+        "options": {
+            "short_style": "variety",
+            "short_font": "blackhansans",
+            "short_layout": "crop",
+            "short_color": "warm",
+            "short_title_bar": True,
+            "short_callout": True,
+            "short_zoom": True,
+            "short_sfx": True,
+            "short_hook": False,
+            "short_jumpcut": True,
+            "short_bgm_id": "",
+        },
+    },
+    {
         "id": "builtin_variety_vlog",
-        "name": "야방 · 브이로그 정석 (추천)",
+        "name": "야방 · 브이로그 풀화면 (흐린 배경 · 풍경 유지)",
         "builtin": True,
         "options": {
             "short_style": "variety",
@@ -23,7 +41,7 @@ BUILTIN_PRESETS = [
             "short_color": "warm",
             "short_title_bar": True,
             "short_callout": True,
-            "short_zoom": False,
+            "short_zoom": True,
             "short_sfx": True,
             "short_hook": False,
             "short_jumpcut": True,

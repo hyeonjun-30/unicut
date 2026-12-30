@@ -579,5 +579,32 @@ check("AI 재미 심사위원: 티키타카 에피소드 > 후원안내·멍때�
       sc_fun >= 7.5 and sc_boring <= 4.5 and sc_empty <= 3.0 and sc_hall <= 1.5,
       (sc_fun, sc_boring, sc_empty, sc_hall))
 
+# ---------- 10단계(v0.9.0): 썸네일 자동 생성기 · 편집자 드립 자막 · 대사 기준 공백 컷 ----------
+from unicut import thumbnail  # noqa: E402
+
+th_v = TMP / "thumb_short.jpg"
+th_h = TMP / "thumb_hl.jpg"
+thumbnail.render_thumbnail(str(video), th_v, TMP, "베트남 길거리 충격 반전", 50.0, 60.0, 70.0, 1280, 720, 0.5, vertical=True, badge="충격 반전", font_id="system")
+thumbnail.render_thumbnail(str(video), th_h, TMP, "호치민 야방 레전드 모음", 50.0, 60.0, 70.0, 1280, 720, 0.5, vertical=False, badge="레전드", font_id="system")
+check("세로 쇼츠 썸네일(1080x1920) 자동 생성", th_v.is_file() and th_v.stat().st_size > 15000, th_v.exists())
+check("가로 유튜브 썸네일(1280x720) 자동 생성", th_h.is_file() and th_h.stat().st_size > 15000, th_h.exists())
+check("편집자 1인칭 드립 자막 상황별 선택",
+      render._callout_for({}, [{"text": "이거 만원이라고?"}]) == "(이 가격 실화냐...)"
+      and render._callout_for({}, [{"text": "번호 땄어 출근하냐"}]) == "(텐션 급상승 ㄷㄷ)")
+keeps_lines = render.compute_jump_keeps(None, 0.0, 20.0, lines=[{"start": 1.0, "end": 5.0}, {"start": 12.0, "end": 18.0}])
+check("대사 기준 자동 중간 공백 컷 (7초 빈 구간 압축)", len(keeps_lines) == 2 and sum(e - s for s, e in keeps_lines) < 13.0, keeps_lines)
+
+class FakeU2NetSession:
+    def get_inputs(self):
+        return [N(name="input.1")]
+    def run(self, _out, _feed):
+        m = np.zeros((1, 1, 320, 320), dtype=np.float32)
+        m[0, 0, 80:260, 100:220] = 1.0
+        return [m]
+
+a_pgm, o_pgm = TMP / "test_a.pgm", TMP / "test_o.pgm"
+ok_cut = thumbnail.extract_cutout_masks(np.zeros((320, 320, 3), dtype=np.uint8), a_pgm, o_pgm, session=FakeU2NetSession())
+check("U2-Netp 인물 누끼 + 흰 테두리 스티커 마스크 생성", ok_cut and a_pgm.is_file() and o_pgm.is_file())
+
 print(f"\n실패 {len(fails)}건", fails)
 sys.exit(1 if fails else 0)

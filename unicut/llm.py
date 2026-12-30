@@ -212,7 +212,24 @@ def suggest_titles_and_story(
         }
 
 
-def rule_fun_score(cand: dict, lines: list[dict]) -> tuple[float, str]:
+# 장르별 재미 타겟 키워드 (야방·유흥·텐션 / 여행·일상 / 토크·썰)
+GENRE_KEYWORDS = {
+    "nightlife": (
+        "여자", "이쁘", "예쁘", "미인", "헌팅", "번호", "술", "잔수", "클럽", "출근",
+        "가게", "사장", "월급", "설레", "질투", "고백", "반전", "충격", "사기", "경찰",
+        "밤거리", "로컬", "커플", "컨트롤", "부채질", "현금", "기름기",
+    ),
+    "vlog": (
+        "맛집", "야시장", "호텔", "숙소", "공항", "택시", "가격", "얼마", "귀엽",
+        "개냥이", "고양이", "날씨", "현지", "비타민", "약국", "추워", "이온몰",
+    ),
+    "talk": (
+        "레전드", "클러치", "역전", "찢었", "미쳤", "실화", "대박", "반전", "소름", "충격",
+    ),
+}
+
+
+def rule_fun_score(cand: dict, lines: list[dict], genre: str = "nightlife") -> tuple[float, str]:
     """규칙 기반 1차 재미 심사위원 (0~10점, 사유). Ollama 가 없어도 0.01초 만에 동작합니다.
 
     - 대사 거의 없는 멍 때리는 구간, Whisper 환각·반복 헛소리, 단순 후원 유도/전파 점검 멘트를 과감히 감점
@@ -268,7 +285,15 @@ def rule_fun_score(cand: dict, lines: list[dict]) -> tuple[float, str]:
         if meta_hits == 0:
             reason = "리액션/에피소드"
 
-    # 5) 웃음·채팅·후원 교차 시너지 가점
+    # 5) 장르 타겟 키워드 가점 (야방·유흥·텐션 / 여행·일상 / 토크·썰)
+    gkws = GENRE_KEYWORDS.get(genre) or GENRE_KEYWORDS["nightlife"]
+    g_hits = sum(1 for k in gkws if k in full_text)
+    if g_hits >= 1 and meta_hits == 0:
+        score += min(2.0, 0.75 * g_hits)
+        if g_hits >= 2:
+            reason = "타겟 핵심 에피소드"
+
+    # 6) 웃음·채팅·후원 교차 시너지 가점
     r = cand.get("reasons") or {}
     if r.get("laugh", 0) >= 0.3:
         score += 1.4
@@ -285,6 +310,7 @@ def judge_candidates(
     corr: list[dict],
     max_llm_items: int = 10,
     timeout: float = 18.0,
+    genre: str = "nightlife",
 ) -> bool:
     """후보 목록에 AI 재미 심사위원(규칙 + 선택적 로컬 Ollama LLM)을 적용해 점수와 제목을 다듬습니다.
 
@@ -298,7 +324,7 @@ def judge_candidates(
     for it in items:
         lns = captions.lines_for(it, segments, corr) if segments else []
         lines_cache[id(it)] = lns
-        fun_sc, _why = rule_fun_score(it, lns)
+        fun_sc, _why = rule_fun_score(it, lns, genre=genre)
         it.setdefault("reasons", {})["fun"] = round(fun_sc / 10.0, 3)
         # 1점 → 0.37배(사실상 탈락), 5점 → 0.85배, 8점 → 1.21배, 10점 → 1.45배
         mult = 0.25 + 0.12 * fun_sc
