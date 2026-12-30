@@ -131,11 +131,18 @@
           '<div class="hint">이 시각을 영상 0초로 맞춥니다.</div></div>' +
         '<div class="field"><label>이 방송에서 잘 나오는 말 <span class="dim">(쉼표로 구분)</span></label>' +
           '<input class="input" id="n-kw" placeholder="예) 우니, 레전드, 합방"></div>' +
-        '<div class="field"><label>말 알아듣기</label>' + speechSelect("n-speech") +
-          '<div class="hint">"후보 구간만" 은 소리·채팅·후원으로 먼저 고른 뒤 그 부분만 알아듣습니다. 3시간 방송이면 30~40분 정도만 듣습니다.</div></div>' +
-        '<button class="btn main" type="submit" id="n-go">분석 시작</button>' +
+        '<div class="grid2"><div class="field"><label>말 알아듣기</label>' + speechSelect("n-speech") + "</div>" +
+        '<div class="field"><label>방송 언어</label>' + langSelect("n-lang") + "</div></div>" +
+        '<div class="hint">"후보 구간만" 은 소리·채팅·후원으로 먼저 고른 뒤 그 부분만 알아듣습니다. 외국어가 섞인 현지 야방이면 "혼용" 을 고르세요.</div>' +
+        '<button class="btn main mt-s" type="submit" id="n-go">분석 시작</button>' +
       "</form>"
     );
+  }
+
+  function langSelect(id) {
+    return '<select class="input" id="' + id + '">' +
+      '<option value="ko">한국어 전용</option>' +
+      '<option value="auto">한국어 + 외국어 혼용 (베트남어·영어 등)</option></select>';
   }
 
   function speechSelect(id) {
@@ -158,7 +165,8 @@
         '<input class="input" id="u-don" placeholder="csv · json"><button class="btn" type="button" data-pick="u-don" data-kind="log">찾아보기</button></div>' +
         '<div class="hint">방송 시작 시각은 다시보기에서 자동으로 가져와서 맞춥니다.</div></div>' +
       '<div class="field"><label>이 방송에서 잘 나오는 말 <span class="dim">(쉼표)</span></label><input class="input" id="u-kw" placeholder="예) 우니, 레전드, 합방"></div>' +
-      '<div class="field"><label>말 알아듣기</label>' + speechSelect("u-speech") + "</div>" +
+      '<div class="grid2"><div class="field"><label>말 알아듣기</label>' + speechSelect("u-speech") + "</div>" +
+      '<div class="field"><label>방송 언어</label>' + langSelect("u-lang") + "</div></div>" +
       '<button class="btn main" type="button" id="u-go" disabled>받아서 분석</button> <span class="small dim" id="u-pick"></span>'
     );
   }
@@ -205,7 +213,7 @@
     $("#u-go").addEventListener("click", function () {
       busy($("#u-go"), async function () {
         var r = await api("POST", "/api/import", { url: picked.url, title: picked.title, donation_path: $("#u-don").value,
-          keywords: $("#u-kw").value, speech_mode: $("#u-speech").value });
+          keywords: $("#u-kw").value, speech_mode: $("#u-speech").value, lang_mode: $("#u-lang").value });
         if (r.existing) toast("이미 받은 다시보기라 그 프로젝트로 갑니다.");
         location.hash = "#/p/" + r.id;
       });
@@ -233,7 +241,8 @@
       busy($("#n-go"), async function () {
         var r = await api("POST", "/api/projects", {
           video_path: $("#n-video").value, chat_path: $("#n-chat").value, donation_path: $("#n-don").value,
-          started_at: $("#n-start").value, keywords: $("#n-kw").value, speech_mode: $("#n-speech").value
+          started_at: $("#n-start").value, keywords: $("#n-kw").value,
+          speech_mode: $("#n-speech").value, lang_mode: $("#n-lang").value
         });
         location.hash = "#/p/" + r.id;
       });
@@ -479,7 +488,7 @@
           '<button class="btn sm ghost" data-act="s-">시작 −1초</button><button class="btn sm ghost" data-act="s+">+1초</button>' +
           '<button class="btn sm ghost" data-act="e-">끝 −1초</button><button class="btn sm ghost" data-act="e+">+1초</button>' +
           (c.kind === "short" && !vertical() ? '<span class="sep"></span><label class="small muted">자를 위치 <input type="range" min="0" max="1" step="0.01" value="' + c.crop_x + '" data-act="crop"></label>' : "") +
-          (c.kind === "short" ? '<div class="mt-s" style="width:100%"><input class="input" data-act="title" value="' + esc(c.title || "") + '" placeholder="상단 제목 띠 (비우면 자동 추천)"></div>' : "") +
+          (c.kind === "short" ? '<div class="pathrow mt-s" style="width:100%"><input class="input" data-act="title" value="' + esc(c.title || "") + '" placeholder="상단 제목 띠 (비우면 자동 추천)"><button class="btn sm" type="button" data-act="aititle">AI 제목 추천</button></div><div class="inline mt-s" id="ait-' + c.id + '"></div>' : "") +
         "</div>") : "";
       var aiTags = (c.reasons && c.reasons.face_crop ? '<span class="tag">얼굴 맞춤</span>' : "") +
         (c.reasons && c.reasons.laugh >= 0.35 ? '<span class="tag">웃음</span>' : "") +
@@ -552,6 +561,27 @@
     if (act === "pick") { setPicked(c, el.checked); drawCands(); drawTimeline(); return; }
     if (act === "crop") { c.crop_x = Number(el.value); layout(); saveCand(c, { crop_x: c.crop_x }); return; }
     if (act === "title") { c.title = el.value.slice(0, 40); saveCand(c, { title: c.title }); return; }
+    if (act === "aititle") {
+      busy(el, async function () {
+        var r = await api("POST", "/api/candidates/" + c.id + "/ai-title", {});
+        var box = $("#ait-" + c.id);
+        if (!box) return;
+        box.innerHTML = '<span class="small dim">' + (r.source === "ollama" ? "Ollama(" + esc(r.model) + "):" : "추천:") + "</span>" +
+          (r.titles || []).map(function (t) { return '<button type="button" class="btn sm ghost" data-pick-title="' + esc(t) + '">' + esc(t) + "</button>"; }).join("");
+        $$("[data-pick-title]", box).forEach(function (tb) {
+          tb.addEventListener("click", function (ev) {
+            ev.stopPropagation();
+            var t = tb.getAttribute("data-pick-title");
+            c.title = t;
+            var inp = $('.cand[data-id="' + c.id + '"] [data-act="title"]');
+            if (inp) inp.value = t;
+            saveCand(c, { title: t });
+            toast("제목을 바꿨습니다.");
+          });
+        });
+      });
+      return;
+    }
     var s = c.start, e = c.end;
     if (act === "in") s = now;
     if (act === "out") e = now;
@@ -804,10 +834,11 @@
       '<div class="field"><label>후원 기록</label><div class="pathrow"><input class="input" id="k-don" value="' + esc(p.donation_path || "") + '"><button class="btn" type="button" data-pick="k-don" data-kind="log">찾아보기</button></div></div></div>' +
       '<div class="grid2"><div class="field"><label>방송 시작 시각</label><input class="input" id="k-start" type="datetime-local" step="1" value="' + esc((p.started_at || "").replace(" ", "T")) + '"></div>' +
       '<div class="field"><label>잘 나오는 말 (쉼표)</label><input class="input" id="k-kw" value="' + esc(p.keywords || "") + '"></div></div>' +
-      '<div class="field"><label>말 알아듣기</label><select class="input" id="k-speech">' +
+      '<div class="grid2"><div class="field"><label>말 알아듣기</label><select class="input" id="k-speech">' +
         Object.keys(SPEECH).filter(function (k) { return k !== "auto"; }).map(function (k) {
           return '<option value="' + k + '"' + (k === mode ? " selected" : "") + ">" + SPEECH[k] + "</option>";
         }).join("") + "</select></div>" +
+      '<div class="field"><label>방송 언어</label>' + langSelect("k-lang") + "</div></div>" +
       '<button class="btn" id="k-go">이 설정으로 다시 고르기</button> <span class="small dim">고친 구간·자막·체크는 새 후보로 바뀝니다</span>' +
       "</div></div>";
   }
@@ -820,7 +851,7 @@
         await api("PATCH", "/api/projects/" + P.project.id, {
           chat_path: $("#k-chat").value, donation_path: $("#k-don").value, started_at: $("#k-start").value, keywords: $("#k-kw").value
         });
-        await api("POST", "/api/projects/" + P.project.id + "/analyze", { speech_mode: $("#k-speech").value });
+        await api("POST", "/api/projects/" + P.project.id + "/analyze", { speech_mode: $("#k-speech").value, lang_mode: $("#k-lang").value });
         toast("다시 고르는 중입니다.");
         await loadProject(P.project.id, false);
       });
@@ -844,10 +875,21 @@
             '<option value="crop">꽉 찬 세로 (얼굴 자동 추적)</option>' +
             '<option value="split">위 얼굴 줌 + 아래 전체 (2분할)</option></select></div>' +
         "</div>" +
+        '<div class="grid2">' +
+          '<div class="field"><label>현지 감성 색보정</label><select class="input" id="x-color">' +
+            '<option value="warm" selected>베트남 웜톤 (여행·일상 추천)</option>' +
+            '<option value="night">야방 밤거리 선명 (어두운 화면 보정)</option>' +
+            '<option value="none">원본 색감 그대로</option></select></div>' +
+          '<div class="field"><label>무료 BGM <span class="dim">(선택 · 말할 때 자동 볼륨 낮춤)</span></label>' +
+            '<div class="pathrow"><input class="input" id="x-bgm" placeholder="mp3 · wav (비워도 됨)"><button class="btn" type="button" data-pick="x-bgm" data-kind="audio">찾아보기</button></div></div>' +
+        "</div>" +
         '<div class="inline">' +
           '<label class="check small"><input type="checkbox" id="x-title" checked> 상단 제목 띠</label>' +
+          '<label class="check small"><input type="checkbox" id="x-callout" checked> 괄호 추임새</label>' +
+          '<label class="check small"><input type="checkbox" id="x-zoom"> 피크 팝 줌인</label>' +
+          '<label class="check small"><input type="checkbox" id="x-sfx"> 팝 효과음</label>' +
           '<label class="check small"><input type="checkbox" id="x-hook"> 맨 앞 1.5초 훅</label>' +
-          '<label class="check small"><input type="checkbox" id="x-jump"> 무음 자동 점프컷</label>' +
+          '<label class="check small"><input type="checkbox" id="x-jump"> 무음 점프컷</label>' +
         "</div>" +
         '<div class="row mt-s"><label class="check"><input type="checkbox" id="x-hl" checked> 가로 하이라이트 모음 <span class="dim" id="x-hc"></span></label>' +
           '<label class="check small muted"><input type="checkbox" id="x-hsub"> 자막 넣기</label></div>' +
@@ -867,6 +909,7 @@
   }
 
   function bindExport() {
+    bindPickers($(".export"));
     $("#x-where").textContent = "저장 위치: " + P.out_dir;
     $("#open-dir").addEventListener("click", function () {
       busy($("#open-dir"), function () { return api("POST", "/api/open", { project_id: P.project.id }); });
@@ -879,7 +922,9 @@
           subtitles_short: $("#x-sub").checked, subtitles_highlight: $("#x-hsub").checked,
           short_style: $("#x-style").value, short_layout: $("#x-layout").value,
           short_title_bar: $("#x-title").checked, short_hook: $("#x-hook").checked,
-          short_jumpcut: $("#x-jump").checked
+          short_jumpcut: $("#x-jump").checked, short_color: $("#x-color").value,
+          short_zoom: $("#x-zoom").checked, short_callout: $("#x-callout").checked,
+          short_sfx: $("#x-sfx").checked, short_bgm: $("#x-bgm").value
         });
         toast("대기열에 넣었습니다.");
         await loadProject(P.project.id, false);
@@ -966,23 +1011,27 @@
     var r = await api("GET", "/api/hardware");
     drawHw(r.profile);
     var lr = await api("GET", "/api/learning");
-    drawLearning(lr.learning);
+    drawLearning(lr.learning, lr.ollama);
     var d = await api("GET", "/api/dictionary");
     drawDict(d.items);
     var st = await api("GET", "/api/settings");
     drawWatch(st);
   }
 
-  function drawLearning(L) {
+  function drawLearning(L, ollama) {
     var box = $("#learn");
     if (!box || !L) return;
     var w = L.weights || {}, pr = L.prefs || {}, b = L.boundaries || {};
     var boundTxt = b.short ? ("쇼츠 앞 " + b.short.before + "초 · 뒤 " + b.short.after + "초 (" + b.short.samples + "건)") : "기본값 (앞 22초 · 뒤 13초)";
+    var llmTxt = (ollama && ollama.available)
+      ? ("연결됨 · " + esc(ollama.recommended || "") + " (총 " + (ollama.models || []).length + "개 모델)")
+      : '미연결 (없어도 기본 추천 동작 · <a href="https://ollama.com" target="_blank">Ollama 설치</a> 시 로컬 LLM 제목·기승전결 자동 활성화)';
     box.innerHTML =
       '<div class="spec">' +
-        "<div>학습 상태</div><div>" + (L.active ? "적용 중 (표본 " + (L.pairs || 0) + "쌍 · 프로젝트 " + (L.projects || 0) + "개" + (L.audio_proto_samples ? " · 소리 취향 " + L.audio_proto_samples + "건" : "") + ")" : "기본 규칙 사용 중 (현재 모인 선택 쌍 " + (L.available_pairs || 0) + "개)") + "</div>" +
+        "<div>학습 상태</div><div>" + (L.active ? "자동 적용 중 (표본 " + (L.pairs || 0) + "쌍 · 프로젝트 " + (L.projects || 0) + "개" + (L.audio_proto_samples ? " · 소리 취향 " + L.audio_proto_samples + "건" : "") + ")" : "분석·내보내기 시 자동 학습 대기 (현재 선택 쌍 " + (L.available_pairs || 0) + "개)") + "</div>" +
         "<div>신호 가중치</div><div>소리 " + (w.audio || 1) + " · 말 " + (w.speech || 1) + " · 채팅 " + (w.chat || 1.2) + " · 후원 " + (w.donation || 1.5) + "</div>" +
         "<div>컷 호흡</div><div>" + esc(boundTxt) + "</div>" +
+        "<div>로컬 LLM</div><div>" + llmTxt + "</div>" +
       "</div>" +
       '<div class="inline mt-s"><button class="btn main sm" id="l-fit">내 선택으로 지금 학습</button><button class="btn sm ghost" id="l-reset">학습 초기화</button></div>' +
       '<div class="field mt"><label>원하는 스타일 요구 <span class="dim">(문장으로 적으면 아래 설정에 자동 반영)</span></label>' +

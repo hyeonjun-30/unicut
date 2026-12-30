@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 
 import time
 
-from . import analyze, captions, db, export_xml, fetcher, hardware, learner, watcher, worker
+from . import analyze, captions, db, export_xml, fetcher, hardware, learner, llm, watcher, worker
 from .aspects import UnicutError, log, safe_api
 from .paths import DOWNLOAD_DIR, OUTPUT_DIR, WEB_DIR, WORK_DIR
 
@@ -105,13 +105,17 @@ def create(body: dict):
         chat_path=clean_path(body.get("chat_path")), donation_path=clean_path(body.get("donation_path")),
         started_at=(body.get("started_at") or "").replace("T", " ").strip() or None,
         keywords=(body.get("keywords") or "").strip(), out_dir=clean_path(body.get("out_dir")))
-    db.enqueue(pid, "analyze", {"speech_mode": speech_mode_of(body)})
+    db.enqueue(pid, "analyze", {"speech_mode": speech_mode_of(body), "lang_mode": lang_mode_of(body)})
     return ok(id=pid)
 
 
 def speech_mode_of(body: dict) -> str:
     m = body.get("speech_mode") or ("off" if body.get("skip_speech") else "auto")
     return m if m in ("auto", "fast", "full", "off") else "auto"
+
+
+def lang_mode_of(body: dict) -> str:
+    return "auto" if body.get("lang_mode") == "auto" else "ko"
 
 
 # ---------- 주소로 가져오기 ----------
@@ -145,7 +149,7 @@ def import_url(body: dict):
     pid = db.create_project(name=(body.get("title") or "받는 중 — " + url.rsplit("/", 1)[-1])[:60], source_url=url,
                             chat_path=clean_path(body.get("chat_path")), donation_path=clean_path(body.get("donation_path")),
                             keywords=(body.get("keywords") or "").strip(), status="downloading")
-    db.enqueue(pid, "download", {"url": url, "speech_mode": speech_mode_of(body)})
+    db.enqueue(pid, "download", {"url": url, "speech_mode": speech_mode_of(body), "lang_mode": lang_mode_of(body)})
     return ok(id=pid, existing=False)
 
 
@@ -230,7 +234,7 @@ def edit(pid: int, body: dict):
 @safe_api
 def reanalyze(pid: int, body: dict | None = None):
     body = body or {}
-    jid = db.enqueue(pid, "analyze", {"force": bool(body.get("force")), "speech_mode": speech_mode_of(body)})
+    jid = db.enqueue(pid, "analyze", {"force": bool(body.get("force")), "speech_mode": speech_mode_of(body), "lang_mode": lang_mode_of(body)})
     return ok(job_id=jid)
 
 
@@ -238,6 +242,9 @@ def reanalyze(pid: int, body: dict | None = None):
 @safe_api
 def export(pid: int, body: dict | None = None):
     body = body or {}
+    bgm = clean_path(body.get("short_bgm"))
+    if bgm and not Path(bgm).is_file():
+        raise UnicutError("BGM 오디오 파일을 찾지 못했습니다.", "비워두거나 다시 골라주세요.")
     jid = db.enqueue(pid, "render", {
         "shorts": bool(body.get("shorts", True)), "highlight": bool(body.get("highlight", True)),
         "subtitles_short": bool(body.get("subtitles_short", True)),
@@ -247,6 +254,11 @@ def export(pid: int, body: dict | None = None):
         "short_title_bar": bool(body.get("short_title_bar", True)),
         "short_hook": bool(body.get("short_hook", False)),
         "short_jumpcut": bool(body.get("short_jumpcut", False)),
+        "short_color": str(body.get("short_color") or "warm"),
+        "short_zoom": bool(body.get("short_zoom", False)),
+        "short_callout": bool(body.get("short_callout", True)),
+        "short_sfx": bool(body.get("short_sfx", False)),
+        "short_bgm": bgm or "",
     })
     return ok(job_id=jid)
 
@@ -359,11 +371,28 @@ def del_word(did: int):
     return ok(items=db.corrections())
 
 
-# ---------- 개인화 가중치 · 요구 학습 ----------
+# ---------- 개인화 가중치 · 요구 학습 · 로컬 LLM ----------
 @app.get("/api/learning")
 @safe_api
 def learning_status():
-    return ok(learning=learner.status(analyze.WEIGHTS))
+    return ok(learning=learner.status(analyze.WEIGHTS), ollama=llm.detect_ollama())
+
+
+@app.get("/api/llm/status")
+@safe_api
+def llm_status():
+    return ok(ollama=llm.detect_ollama())
+
+
+@app.post("/api/candidates/{cid}/ai-title")
+@safe_api
+def ai_title(cid: int, body: dict | None = None):
+    c = db.get_candidate(cid)
+    if not c:
+        raise UnicutError("없는 후보입니다.")
+    lines = captions.lines_for(c, transcript(c["project_id"]), db.corrections())
+    res = llm.suggest_titles_and_story(c, lines, model=(body or {}).get("model"))
+    return ok(**res)
 
 
 @app.post("/api/learning/fit")
@@ -423,6 +452,7 @@ _pick_lock = threading.Lock()
 FILTERS = {
     "video": [("영상", "*.mp4 *.mkv *.ts *.mov *.flv *.webm"), ("모든 파일", "*.*")],
     "log": [("기록 파일", "*.json *.jsonl *.csv *.txt"), ("모든 파일", "*.*")],
+    "audio": [("오디오(BGM)", "*.mp3 *.wav *.m4a *.ogg *.flac"), ("모든 파일", "*.*")],
 }
 
 

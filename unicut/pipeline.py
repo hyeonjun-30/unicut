@@ -182,15 +182,21 @@ def s_loud(ctx: Ctx):
     write_json(ctx.path("vad_spans.json"), vad_spans)
 
 
+def lang_mode(ctx: Ctx) -> str:
+    m = ctx.payload.get("lang_mode") or "ko"
+    return "auto" if m == "auto" else "ko"
+
+
 @stage("말 알아듣기 (전체)")
 def s_speech_full(ctx: Ctx):
     meta = read_json(ctx.path("transcript_meta.json"), {})
-    if meta.get("mode") == "full" and ctx.path("transcript.json").exists():
+    lm = lang_mode(ctx)
+    if meta.get("mode") == "full" and meta.get("lang_mode", "ko") == lm and ctx.path("transcript.json").exists():
         return
     segs = transcribe.transcribe(str(ctx.path("audio.wav")), ctx.project["duration"], ctx.profile,
-                                 ctx.progress, ctx.should_stop, model=ctx.model(), hotwords=hotwords(ctx))
+                                 ctx.progress, ctx.should_stop, model=ctx.model(), hotwords=hotwords(ctx), lang_mode=lm)
     write_json(ctx.path("transcript.json"), segs)
-    write_json(ctx.path("transcript_meta.json"), {"mode": "full", "covered": [[0, ctx.project["duration"]]]})
+    write_json(ctx.path("transcript_meta.json"), {"mode": "full", "lang_mode": lm, "covered": [[0, ctx.project["duration"]]]})
 
 
 @stage("채팅·후원 읽기")
@@ -251,18 +257,20 @@ def s_prescore(ctx: Ctx):
 def s_speech_fast(ctx: Ctx):
     wins = [tuple(w) for w in read_json(ctx.path("windows.json"), [])]
     meta = read_json(ctx.path("transcript_meta.json"), {})
-    have = read_json(ctx.path("transcript.json"), []) if meta else []
-    covered = [tuple(c) for c in meta.get("covered", [])]
+    lm = lang_mode(ctx)
+    same_lang = meta.get("lang_mode", "ko") == lm
+    have = read_json(ctx.path("transcript.json"), []) if (meta and same_lang) else []
+    covered = [tuple(c) for c in meta.get("covered", [])] if same_lang else []
     todo = transcribe.subtract(wins, covered)  # 전에 알아들은 구간은 다시 안 합니다
-    log.info("말 알아듣기: 구간 %d개 · %.0f초 (전에 한 것 %d개 재사용)", len(todo), sum(b - a for a, b in todo), len(covered))
+    log.info("말 알아듣기(%s): 구간 %d개 · %.0f초 (전에 한 것 %d개 재사용)", lm, len(todo), sum(b - a for a, b in todo), len(covered))
     if todo:
         new = transcribe.transcribe_windows(str(ctx.path("audio.wav")), todo, ctx.profile, ctx.progress,
-                                            ctx.should_stop, model=ctx.model(), hotwords=hotwords(ctx))
+                                            ctx.should_stop, model=ctx.model(), hotwords=hotwords(ctx), lang_mode=lm)
         have = sorted(have + new, key=lambda s: s["start"])
         covered = transcribe.merge(covered + todo, gap=0)
     write_json(ctx.path("transcript.json"), have)
-    write_json(ctx.path("transcript_meta.json"), {"mode": meta.get("mode") if meta.get("mode") == "full" else "fast",
-                                                  "covered": [list(c) for c in covered]})
+    write_json(ctx.path("transcript_meta.json"), {"mode": meta.get("mode") if (meta.get("mode") == "full" and same_lang) else "fast",
+                                                  "lang_mode": lm, "covered": [list(c) for c in covered]})
 
 
 @stage("하이라이트 고르기")
@@ -408,7 +416,16 @@ def reuse_previous(ctx: Ctx):
         ctx.done.append("preview")
 
 
+def _auto_learn():
+    """버튼 없이도 분석·내보내기 직전에 쌓인 선택 기록으로 자동 학습합니다 (0.05초)."""
+    try:
+        learner.fit_from_db(analyze.WEIGHTS)
+    except Exception as e:
+        log.info("자동 학습 건너뜀: %s", e)
+
+
 def run_analyze(ctx: Ctx):
+    _auto_learn()
     mode = speech_mode(ctx)
     plan = [("probe", 1), ("preview", 10), ("audio", 6), ("loud", 2), ("events", 1)]
     if mode == "full":
@@ -442,6 +459,7 @@ def run_analyze(ctx: Ctx):
 # 내보내기
 # ---------------------------------------------------------------------------
 def run_render(ctx: Ctx):
+    _auto_learn()
     p = ctx.project
     src = str(file_must_exist(p["video_path"], "영상"))
     segs = read_json(ctx.path("transcript.json"), [])
@@ -476,6 +494,11 @@ def run_render(ctx: Ctx):
     short_title_bar = bool(ctx.payload.get("short_title_bar", True))
     short_hook = bool(ctx.payload.get("short_hook", False))
     short_jumpcut = bool(ctx.payload.get("short_jumpcut", False))
+    short_color = str(ctx.payload.get("short_color") or "warm")
+    short_zoom = bool(ctx.payload.get("short_zoom", False))
+    short_callout = bool(ctx.payload.get("short_callout", True))
+    short_sfx = bool(ctx.payload.get("short_sfx", False))
+    short_bgm = str(ctx.payload.get("short_bgm") or "").strip()
 
     for i, c in enumerate(shorts, 1):
         name = out_dir / f"쇼츠_{i:02d}_{render.clock(c['start'])}.mp4"
@@ -488,6 +511,8 @@ def run_render(ctx: Ctx):
                 bool(ctx_.payload.get("subtitles_short", True)), ctx_.progress, ctx_.should_stop,
                 style=short_style, layout=short_layout, title_bar=short_title_bar,
                 hook=short_hook, jumpcut=short_jumpcut, vad_spans=vad_spans,
+                color_look=short_color, peak_zoom=short_zoom, callout_on=short_callout,
+                use_sfx=short_sfx, bgm_path=short_bgm,
             )
             db.add_output(ctx_.pid, ctx_.job["id"], "short", str(name))
         step(ctx, f"short:{c['id']}", f"쇼츠 만들기 {i}/{len(shorts)}", one)
@@ -544,7 +569,8 @@ def run_download(ctx: Ctx):
         db.update_project(ctx_.pid, **changes)
     step(ctx, "download", "다시보기 받기", get)
     db.update_project(ctx.pid, status="new")
-    db.enqueue(ctx.pid, "analyze", {"speech_mode": ctx.payload.get("speech_mode", "auto")})
+    db.enqueue(ctx.pid, "analyze", {"speech_mode": ctx.payload.get("speech_mode", "auto"),
+                                    "lang_mode": ctx.payload.get("lang_mode", "ko")})
 
 
 def run_job(job: dict) -> None:

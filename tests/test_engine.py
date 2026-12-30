@@ -424,5 +424,36 @@ ji = probe(short_jump)
 check("점프컷+브이로그(vlog)+crop 실제 렌더링 및 길이 단축",
       (ji["width"], ji["height"]) == (1080, 1920) and ji["duration"] < 9.5, ji)
 
+# ---------- 5단계(v0.6.0): 색보정·피크 줌인·괄호 추임새·팝 SFX·BGM 오토 덕킹·외국어 혼용·로컬 LLM ----------
+from unicut import llm, sfx  # noqa: E402
+
+pop_wav = sfx.ensure_pop_sfx()
+check("내장 무료 팝 효과음(pop.wav) 생성", pop_wav.is_file() and pop_wav.stat().st_size > 10000, pop_wav)
+
+# 가짜 BGM 파일(2초 루프 WAV) 생성 후 풀옵션 렌더링 검증: 웜톤 색보정 + 피크 줌인 + 괄호 추임새 + 팝 SFX + BGM 오토 덕킹
+bgm_wav = TMP / "test_bgm.wav"
+sfx._write_stereo_wav(bgm_wav, (0.2 * np.sin(2 * np.pi * 330 * np.linspace(0, 2, 96000, endpoint=False))).astype(np.float32))
+short_full = TMP / "short_full_v06.mp4"
+render.render_short(
+    str(video), c_test, lines_test, 1280, 720, short_full, TMP, prof, True,
+    lambda _f: None, lambda: False,
+    style="variety", layout="blur", title_bar=True, hook=True, jumpcut=False,
+    color_look="warm", peak_zoom=True, callout_on=True, use_sfx=True, bgm_path=str(bgm_wav),
+)
+fi = probe(short_full)
+check("풀옵션(웜톤+피크줌인+추임새+SFX+BGM덕킹) 실제 렌더링 1080x1920",
+      (fi["width"], fi["height"]) == (1080, 1920) and fi["duration"] >= 13.0, fi)
+check("괄호 추임새 ASS 생성 확인", "Callout" in (TMP / "short_991.ass").read_text(encoding="utf-8"))
+
+# 외국어 혼용 옵션 검증
+opt_auto = transcribe._options(prof, "우니쿤", lang_mode="auto")
+opt_ko = transcribe._options(prof, "우니쿤", lang_mode="ko")
+check("방송 언어 옵션: auto(외국어 혼용)는 language=None, ko는 'ko'",
+      opt_auto["language"] is None and opt_ko["language"] == "ko", (opt_auto["language"], opt_ko["language"]))
+
+# 로컬 LLM 추천 (오프라인 환경에서도 규칙 기반 제목 3개 안전 폴백)
+sug = llm.suggest_titles_and_story(c_sample, lines_test)
+check("로컬 LLM(또는 폴백) 제목 3개 추천", len(sug["titles"]) >= 2 and sug["source"] in ("ollama", "rule"), sug)
+
 print(f"\n실패 {len(fails)}건", fails)
 sys.exit(1 if fails else 0)

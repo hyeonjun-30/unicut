@@ -50,13 +50,18 @@ def load_model(profile: Profile):
     raise UnicutError(f"음성 인식 모델을 불러오지 못했습니다: {msg}", "설정에서 모델을 한 단계 작은 것으로 바꿔 다시 해보세요.")
 
 
-def _options(profile: Profile, hotwords: str) -> dict:
-    # 한국어 라이브 방송 구어체·리액션·별명 인식률을 높이기 위한 힌트
-    prompt = "한국어 인터넷 방송 대화입니다. 리액션, 웃음, 게임 용어, 별명을 자연스럽게 적습니다."
+def _options(profile: Profile, hotwords: str, lang_mode: str = "ko") -> dict:
+    # lang_mode == "auto": 한국어 + 외국어(베트남어·영어 등) 혼용 방송 — 언어 자동 감지
+    mixed = (lang_mode == "auto")
+    prompt = (
+        "한국어와 현지어(베트남어, 영어)가 섞인 여행·일상 브이로그 대화입니다."
+        if mixed else
+        "한국어 인터넷 방송 대화입니다. 리액션, 웃음, 여행·일상·게임 용어, 별명을 자연스럽게 적습니다."
+    )
     if hotwords:
         prompt += " 주요 단어: " + ", ".join(hotwords.split()[:25])
     opt = dict(
-        language="ko",
+        language=None if mixed else "ko",
         vad_filter=True,                   # 말 없는 구간은 건너뜀 → 빠르고, 헛소리(환각)도 줄어듦
         vad_parameters={"min_silence_duration_ms": 450},
         word_timestamps=True,              # 단어마다 시각 → 자막을 말에 딱 맞춤
@@ -95,10 +100,10 @@ def _collect(segments, offset: float, lo: float, hi: float, should_stop, on_seg)
 
 
 def transcribe(wav_path: str, duration: float, profile: Profile, on_progress: Callable[[float], None],
-               should_stop: Callable[[], bool], model=None, hotwords: str = "") -> list[dict]:
+               should_stop: Callable[[], bool], model=None, hotwords: str = "", lang_mode: str = "ko") -> list[dict]:
     """방송 전체. [{start, end, text, words:[{start,end,word}]}]"""
     model = model or load_model(profile)
-    segments, _info = _run(model, wav_path, _options(profile, hotwords))
+    segments, _info = _run(model, wav_path, _options(profile, hotwords, lang_mode=lang_mode))
     return _collect(segments, 0.0, 0.0, duration, should_stop, lambda t: on_progress(min(1.0, t / max(duration, 1))))
 
 
@@ -114,7 +119,7 @@ def read_slice(wav_path: str, a: float, b: float) -> np.ndarray:
 
 def transcribe_windows(wav_path: str, windows: list[tuple[float, float]], profile: Profile,
                        on_progress: Callable[[float], None], should_stop: Callable[[], bool],
-                       model=None, hotwords: str = "") -> list[dict]:
+                       model=None, hotwords: str = "", lang_mode: str = "ko") -> list[dict]:
     """정해진 구간들만. 구간 앞뒤로 3초씩 더 듣고(문장이 잘리지 않게), 구간 밖 문장은 버립니다."""
     if not windows:
         return []
@@ -127,7 +132,7 @@ def transcribe_windows(wav_path: str, windows: list[tuple[float, float]], profil
         audio = read_slice(wav_path, pad_a, b + 3)
         if len(audio) < 1600:
             continue
-        segments, _info = _run(model, audio, _options(profile, hotwords))
+        segments, _info = _run(model, audio, _options(profile, hotwords, lang_mode=lang_mode))
         base = done
         out += _collect(segments, pad_a, a, b, should_stop,
                         lambda t, base=base: on_progress(min(1.0, (base + min(t, b - a)) / total)))

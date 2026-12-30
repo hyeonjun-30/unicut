@@ -20,6 +20,7 @@ import re
 from pathlib import Path
 from typing import Callable
 
+from . import sfx
 from .captions import (
     auto_title,
     is_power_word,
@@ -40,6 +41,11 @@ FONT = "Malgun Gothic" if os.name == "nt" else "Noto Sans CJK KR"
 
 SHORT_STYLES = ("variety", "pop", "vlog", "clean")
 SHORT_LAYOUTS = ("blur", "crop", "split")
+COLOR_LOOKS = {
+    "none": "",
+    "warm": "eq=contrast=1.06:saturation=1.18:gamma_r=1.04:gamma_b=0.96",        # 베트남 낮 여행·일상 웜톤
+    "night": "eq=brightness=0.05:contrast=1.09:saturation=1.16",               # 야방·밤거리·로컬 선명 보정
+}
 
 
 # ---------- 자막 (ASS) ----------
@@ -110,6 +116,20 @@ def _format_words_line(words: list[dict], active_idx: int, style: str, first_sli
     return prefix + " ".join(parts)
 
 
+def _callout_for(cand: dict) -> str:
+    """피크 순간에 띄울 코이티비·예능형 괄호 추임새 자막 (이모지 미사용)."""
+    r = cand.get("reasons") or {}
+    if r.get("laugh", 0) >= 0.35:
+        return "[웃음 폭발]"
+    if r.get("donation", 0) >= 0.4:
+        return "[후원 터짐]"
+    if r.get("chat", 0) >= 0.4:
+        return "[채팅창 난리]"
+    if r.get("excite", 0) >= 0.35:
+        return "[현장 텐션 폭발]"
+    return "[하이라이트!]"
+
+
 def write_ass(
     path: Path,
     lines: list,
@@ -119,6 +139,7 @@ def write_ass(
     title: str = "",
     total_dur: float = 0.0,
     hook_dur: float = 0.0,
+    callout: tuple[float, float, str] | None = None,
 ) -> None:
     """ASS 자막 파일을 만듭니다. 기존 (s, e, text) 튜플과 단어 타이밍 dict 리스트를 모두 지원합니다."""
     if style not in SHORT_STYLES:
@@ -146,7 +167,8 @@ def write_ass(
         "MarginV, Encoding\n"
         f"Style: Main,{font},{size},&H00FFFFFF,&H00FFFFFF,&H00000000,{back},-1,0,0,0,100,100,0,0,{border},{outline},{shadow},2,60,60,{margin_v},1\n"
         f"Style: TopTitle,{font},66,&H0000EAFF,&H00FFFFFF,&H00000000,&HB0121216,-1,0,0,0,100,100,1,0,3,14,0,8,70,70,130,1\n"
-        f"Style: HookTag,{font},50,&H00FFFFFF,&H00FFFFFF,&H002F48E5,&H80000000,-1,0,0,0,100,100,1,0,3,12,0,8,70,70,330,1\n\n"
+        f"Style: HookTag,{font},50,&H00FFFFFF,&H00FFFFFF,&H002F48E5,&H80000000,-1,0,0,0,100,100,1,0,3,12,0,8,70,70,330,1\n"
+        f"Style: Callout,{font},56,&H0088FFAA,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,6,2,8,70,70,410,1\n\n"
         "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
     )
 
@@ -158,6 +180,11 @@ def write_ass(
     # 맨 앞 1.5초 훅 예고 태그
     if vertical and hook_dur > 0.2:
         ev.append(f"Dialogue: 2,0:00:00.00,{ass_time(hook_dur)},HookTag,,0,0,0,,잠시 후 하이라이트\n")
+    # 피크 순간 예능 괄호 추임새 자막
+    if vertical and callout and callout[1] > callout[0] and callout[2].strip():
+        cs, ce, ct = callout
+        pop_tag = r"{\fscx85\fscy85\t(0,90,\fscx108\fscy108)\t(90,170,\fscx100\fscy100)}"
+        ev.append(f"Dialogue: 1,{ass_time(cs)},{ass_time(ce)},Callout,,0,0,0,,{pop_tag}{ass_escape(ct)}\n")
 
     for item in lines:
         if isinstance(item, dict):
@@ -289,40 +316,65 @@ def render_short(
     hook: bool = False,
     jumpcut: bool = False,
     vad_spans: list[dict] | None = None,
+    color_look: str = "warm",
+    peak_zoom: bool = False,
+    callout_on: bool = True,
+    use_sfx: bool = False,
+    bgm_path: str = "",
 ) -> None:
     if style not in SHORT_STYLES:
         style = "variety"
     if layout not in SHORT_LAYOUTS:
         layout = "blur"
+    if color_look not in COLOR_LOOKS:
+        color_look = "none"
 
     a, b = float(cand["start"]), float(cand["end"])
     dur = max(1.0, b - a)
     rich = relative_rich(lines, a)
+    peak_rel = max(0.0, min(dur, float(cand.get("peak", a + dur * 0.5)) - a))
 
     # 1) 무음 자동 점프컷 계산
     keeps = compute_jump_keeps(vad_spans, a, b) if jumpcut else [(0.0, dur)]
+    peak_out = peak_rel
     if len(keeps) > 1 or (keeps[0][0] > 0.05 or keeps[0][1] < dur - 0.05):
         rich = remap_rich(rich, keeps)
+        # 피크 시각도 점프컷 타임라인으로 매핑
+        acc = 0.0
+        for ks, ke in keeps:
+            if peak_rel <= ks:
+                break
+            if peak_rel <= ke:
+                acc += peak_rel - ks
+                break
+            acc += ke - ks
+        peak_out = acc
 
     # 2) 맨 앞 1.5초 하이라이트 훅 계산
     segs: list[tuple[float, float]] = []
     hook_dur = 0.0
     if hook and dur >= 8.0:
-        peak_rel = max(0.0, min(dur, float(cand.get("peak", a + dur * 0.5)) - a))
         h_s = max(0.0, min(dur - 1.5, peak_rel - 0.75))
         h_e = min(dur, h_s + 1.5)
         if h_e - h_s >= 0.8:
             hook_dur = round(h_e - h_s, 2)
             segs.append((round(h_s, 2), round(h_e, 2)))
             rich = shift_rich(rich, hook_dur)
+            peak_out += hook_dur
     segs.extend(keeps)
 
     final_dur = sum(e - s for s, e in segs)
     title_txt = auto_title(cand, lines) if title_bar else ""
+    callout = None
+    if callout_on and final_dur >= 5.0 and style in ("variety", "pop"):
+        cs = max(hook_dur + 0.3, peak_out - 0.5)
+        ce = min(final_dur - 0.4, cs + 2.2)
+        if ce - cs >= 0.8:
+            callout = (round(cs, 2), round(ce, 2), _callout_for(cand))
 
-    # 3) 자막 ASS 생성 (자막 끄고 제목 띠나 훅 태그만 켤 때도 ASS 로 선명하게 그림)
+    # 3) 자막 ASS 생성
     ass_name = ""
-    need_ass = (subtitles and bool(rich)) or bool(title_txt) or (hook_dur > 0.2)
+    need_ass = (subtitles and bool(rich)) or bool(title_txt) or (hook_dur > 0.2) or (callout is not None)
     if need_ass:
         ass = work / f"short_{cand['id']}.ass"
         write_ass(
@@ -333,10 +385,29 @@ def render_short(
             title=title_txt,
             total_dur=final_dur,
             hook_dur=hook_dur,
+            callout=callout,
         )
-        ass_name = ass.name  # 윈도우 경로(D:\\...)는 필터 안에서 깨지므로 작업 폴더의 파일 이름만 사용
+        ass_name = ass.name
 
-    # 4) filter_complex 조립 (세그먼트 이어 붙이기 → 3종 세로 레이아웃 → ASS → 페이드 → -14 LUFS)
+    # 4) 추가 입력 (내장 무료 팝 효과음, 사용자 BGM 파일)
+    inputs_args = ["-ss", f"{a:.2f}", "-t", f"{dur:.2f}", "-i", str(Path(src).resolve())]
+    next_idx = 1
+    sfx_idx = None
+    bgm_idx = None
+    if use_sfx:
+        try:
+            sfx_file = sfx.ensure_pop_sfx()
+            inputs_args += ["-i", str(sfx_file.resolve())]
+            sfx_idx = next_idx
+            next_idx += 1
+        except Exception:
+            sfx_idx = None
+    if bgm_path and Path(bgm_path).is_file():
+        inputs_args += ["-stream_loop", "-1", "-i", str(Path(bgm_path).resolve())]
+        bgm_idx = next_idx
+        next_idx += 1
+
+    # 5) filter_complex 조립 (세그먼트 → 3종 세로 레이아웃 → 색보정 → 피크 팝 줌인 → ASS → 페이드)
     fc_parts: list[str] = []
     if len(segs) == 1 and segs[0][0] <= 0.01 and abs(segs[0][1] - dur) <= 0.05:
         v_in, a_in = "0:v", "0:a"
@@ -350,14 +421,53 @@ def render_short(
         v_in, a_in = "vseg", "aseg"
 
     fc_parts.append(vertical_layout_graph(v_in, "vlay", src_w, src_h, float(cand.get("crop_x", 0.5)), layout))
+    cur_v = "vlay"
+
+    # 현지 감성 색보정 (warm / night)
+    look_f = COLOR_LOOKS.get(color_look, "")
+    if look_f:
+        fc_parts.append(f"[{cur_v}]{look_f}[vcol]")
+        cur_v = "vcol"
+
+    # 피크 순간 임팩트 팝 줌인 (오버레이 방식 — 해상도 불변, 100% 안정)
+    if peak_zoom and final_dur >= 4.0:
+        zs = max(hook_dur + 0.2, peak_out - 0.7)
+        ze = min(final_dur - 0.3, zs + 1.6)
+        if ze - zs >= 0.6:
+            fc_parts.append(
+                f"[{cur_v}]split=2[vnorm][vz0];"
+                f"[vz0]scale=1232:2190:flags=lanczos,crop=1080:1920:(iw-1080)/2:(ih-1920)/2[vz];"
+                f"[vnorm][vz]overlay=0:0:enable='between(t,{zs:.2f},{ze:.2f})'[vzoomed]"
+            )
+            cur_v = "vzoomed"
+
     post_v = f"ass={ass_name}," if ass_name else ""
     post_v += f"fade=t=in:st=0:d=0.25,fade=t=out:st={max(0.0, final_dur - 0.35):.2f}:d=0.35"
-    fc_parts.append(f"[vlay]{post_v}[vout]")
-    fc_parts.append(f"[{a_in}]{LOUDNORM},afade=t=in:st=0:d=0.25,afade=t=out:st={max(0.0, final_dur - 0.35):.2f}:d=0.35[aout]")
+    fc_parts.append(f"[{cur_v}]{post_v}[vout]")
+
+    # 6) 오디오 체인 (-14 LUFS → 선택적 BGM 오토 덕킹 → 선택적 피크 팝 효과음 → 페이드)
+    fc_parts.append(f"[{a_in}]aresample=48000,aformat=channel_layouts=stereo,{LOUDNORM}[amain]")
+    cur_a = "amain"
+    if bgm_idx is not None:
+        fc_parts.append(f"[{cur_a}]asplit=2[am_out][am_sc]")
+        fc_parts.append(
+            f"[{bgm_idx}:a]atrim=0:{final_dur:.2f},asetpts=PTS-STARTPTS,"
+            "aresample=48000,aformat=channel_layouts=stereo,volume=0.18[bgm0]"
+        )
+        fc_parts.append("[bgm0][am_sc]sidechaincompress=threshold=0.04:ratio=6:attack=30:release=350[bgm_duck]")
+        fc_parts.append("[am_out][bgm_duck]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[abgm]")
+        cur_a = "abgm"
+    if sfx_idx is not None:
+        hit_t = hook_dur if hook_dur > 0.2 else max(0.2, peak_out - 0.3)
+        ms = int(round(max(0.0, min(final_dur - 0.2, hit_t)) * 1000))
+        fc_parts.append(f"[{sfx_idx}:a]aresample=48000,aformat=channel_layouts=stereo,volume=0.35,adelay={ms}|{ms}[sfx0]")
+        fc_parts.append(f"[{cur_a}][sfx0]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[asfx]")
+        cur_a = "asfx"
+    fc_parts.append(f"[{cur_a}]afade=t=in:st=0:d=0.25,afade=t=out:st={max(0.0, final_dur - 0.35):.2f}:d=0.35[aout]")
 
     run_ffmpeg(
         [
-            "-ss", f"{a:.2f}", "-t", f"{dur:.2f}", "-i", str(Path(src).resolve()),
+            *inputs_args,
             "-filter_complex", ";".join(fc_parts),
             "-map", "[vout]", "-map", "[aout]", "-r", "30",
             *encoder_args(profile.encoder), "-pix_fmt", "yuv420p",

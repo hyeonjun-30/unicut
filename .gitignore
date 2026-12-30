@@ -45,5 +45,6 @@ src-tauri/gen/
 src-tauri/resources/
 *.key.pub
 
-# 내부 인수인계 문서 (로컬 전용)
+# 내부 인수인계·레퍼런스 문서 (로컬 전용)
 인수인계.md
+스타일_레퍼런스.md
